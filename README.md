@@ -22,6 +22,8 @@ travel-council/
 └── README.md
 ```
 
+产品范围、业务流程和开发任务以 `docs/PRD.md` 为准。
+
 ## 2. 第一次安装
 
 确保电脑已安装：
