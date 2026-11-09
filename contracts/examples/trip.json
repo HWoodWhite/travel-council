@@ -1,0 +1,21 @@
+{
+  "id": "demo-trip",
+  "title": "广佛顺城市漫游",
+  "start_date": "2026-11-18",
+  "days": 4,
+  "status": "collecting",
+  "current_version": 1,
+  "cities": [
+    {"city": "广州", "day_start": 1, "day_end": 2, "theme": "历史文化与城市艺术"},
+    {"city": "佛山", "day_start": 3, "day_end": 3, "theme": "岭南文化与夜游"},
+    {"city": "顺德", "day_start": 4, "day_end": 4, "theme": "美食与水乡"}
+  ],
+  "members": [
+    {"id": "m1", "nickname": "你", "submitted": true, "avatar": "🧑🏻"},
+    {"id": "m2", "nickname": "小雨", "submitted": true, "avatar": "👩🏻"},
+    {"id": "m3", "nickname": "阿泽", "submitted": true, "avatar": "👨🏻"},
+    {"id": "m4", "nickname": "Mia", "submitted": false, "avatar": "👩🏻‍🦰"},
+    {"id": "m5", "nickname": "Jun", "submitted": true, "avatar": "🧔🏻"}
+  ]
+}
+

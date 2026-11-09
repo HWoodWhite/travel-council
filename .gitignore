@@ -1,0 +1,28 @@
+# macOS / editors
+.DS_Store
+.idea/
+.vscode/
+
+# Secrets
+.env
+.env.local
+*.pem
+*.key
+
+# Frontend
+miniapp/node_modules/
+miniapp/dist/
+miniapp/.hbuilderx/
+
+# Backend
+backend/.venv/
+backend/__pycache__/
+backend/**/__pycache__/
+backend/.pytest_cache/
+backend/*.db
+
+# Logs and temporary files
+*.log
+tmp/
+.cache/
+

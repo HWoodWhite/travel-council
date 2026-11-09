@@ -1,0 +1,22 @@
+{
+	"pages": [
+		{
+			"path": "pages/index/index",
+			"style": {"navigationStyle": "custom"}
+		},
+		{
+			"path": "pages/room/room",
+			"style": {"navigationBarTitleText": "旅行小队", "navigationBarBackgroundColor": "#f4faef"}
+		},
+		{
+			"path": "pages/plan/plan",
+			"style": {"navigationBarTitleText": "候选行程", "navigationBarBackgroundColor": "#f4faef"}
+		}
+	],
+	"globalStyle": {
+		"navigationBarTextStyle": "black",
+		"navigationBarTitleText": "旅伴议事厅",
+		"navigationBarBackgroundColor": "#f4faef",
+		"backgroundColor": "#f4faef"
+	}
+}

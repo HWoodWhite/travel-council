@@ -1,0 +1,71 @@
+{
+  "trip_id": "demo-trip",
+  "version": 1,
+  "plans": [
+    {
+      "id": "plan-a",
+      "trip_id": "demo-trip",
+      "version": 1,
+      "name": "均衡慢游",
+      "score": 88,
+      "estimated_cost_per_member": 1280,
+      "pace": "balanced",
+      "summary": "减少折返，兼顾历史文化、摄影与低预算成员。",
+      "warnings": ["Day 2 珠江夜游与一名成员的离队时间冲突，需进入协商。"],
+      "days": [
+        {
+          "day": 1,
+          "city": "广州",
+          "theme": "西关人文漫步",
+          "nodes": [
+            {"id": "d1-1", "type": "poi", "city": "广州", "title": "陈家祠", "start_time": "09:30", "end_time": "11:00", "estimated_cost": 10, "description": "岭南建筑与木雕艺术", "inspirations": [{"platform": "xiaohongshu", "title": "岭南建筑拍照机位合集", "source_url": "https://www.xiaohongshu.com/"}]},
+            {"id": "d1-2", "type": "poi", "city": "广州", "title": "永庆坊", "start_time": "11:30", "end_time": "14:00", "estimated_cost": 65, "description": "街区漫步与午餐", "inspirations": []},
+            {"id": "d1-3", "type": "poi", "city": "广州", "title": "沙面岛", "start_time": "15:00", "end_time": "16:40", "estimated_cost": 0, "description": "摄影与建筑漫步", "inspirations": []}
+          ]
+        },
+        {
+          "day": 2,
+          "city": "广州",
+          "theme": "城市艺术与江景",
+          "nodes": [
+            {"id": "d2-1", "type": "poi", "city": "广州", "title": "广东省博物馆", "start_time": "10:00", "end_time": "12:00", "estimated_cost": 0, "description": "城市文化展览", "inspirations": []},
+            {"id": "d2-2", "type": "poi", "city": "广州", "title": "花城广场", "start_time": "14:00", "end_time": "15:20", "estimated_cost": 0, "description": "城市中轴漫步", "inspirations": []},
+            {"id": "d2-3", "type": "poi", "city": "广州", "title": "珠江夜游", "start_time": "19:20", "end_time": "20:45", "estimated_cost": 98, "description": "夜景游船", "inspirations": []}
+          ]
+        },
+        {
+          "day": 3,
+          "city": "佛山",
+          "theme": "岭南功夫与夜游",
+          "nodes": [
+            {"id": "d3-1", "type": "intercity_transport", "city": "佛山", "title": "广州 → 佛山", "start_time": "08:40", "end_time": "09:50", "estimated_cost": 12, "description": "地铁跨城", "inspirations": []},
+            {"id": "d3-2", "type": "poi", "city": "佛山", "title": "佛山祖庙", "start_time": "10:20", "end_time": "12:00", "estimated_cost": 20, "description": "岭南文化与醒狮", "inspirations": []},
+            {"id": "d3-3", "type": "poi", "city": "佛山", "title": "岭南天地", "start_time": "14:30", "end_time": "17:00", "estimated_cost": 80, "description": "街区、美食与夜景", "inspirations": []}
+          ]
+        },
+        {
+          "day": 4,
+          "city": "顺德",
+          "theme": "寻味水乡一日",
+          "nodes": [
+            {"id": "d4-1", "type": "intercity_transport", "city": "顺德", "title": "广州 → 顺德", "start_time": "08:30", "end_time": "09:15", "estimated_cost": 25, "description": "城际列车", "inspirations": []},
+            {"id": "d4-2", "type": "poi", "city": "顺德", "title": "清晖园", "start_time": "10:00", "end_time": "11:30", "estimated_cost": 15, "description": "岭南园林", "inspirations": []},
+            {"id": "d4-3", "type": "poi", "city": "顺德", "title": "华盖路步行街", "start_time": "12:10", "end_time": "14:10", "estimated_cost": 90, "description": "顺德美食探索", "inspirations": []}
+          ]
+        }
+      ]
+    },
+    {
+      "id": "plan-b",
+      "trip_id": "demo-trip",
+      "version": 1,
+      "name": "丰富探索",
+      "score": 84,
+      "estimated_cost_per_member": 1480,
+      "pace": "packed",
+      "summary": "增加热门景点，适合希望看得更多的成员。",
+      "warnings": ["部分日期行程偏紧凑。"],
+      "days": []
+    }
+  ]
+}
