@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+  <title>旅伴议事厅 · 微信小程序交互原型</title>
+  <style>
+    :root{
+      --bg:#c8ddc1;--bg2:#edf7e9;--paper:#f8fcf5;--white:#fff;
+      --ink:#17221b;--muted:#6d786f;--line:#dbe8d8;
+      --green:#35a867;--green2:#82c99a;--lime:#dff3c9;--dark:#20352a;
+      --warn:#f5a94f;--red:#e96d62;--shadow:0 18px 48px rgba(35,73,48,.16);
+      --soft:0 9px 24px rgba(48,93,61,.10);--r:26px;
+    }
+    *{box-sizing:border-box}html{scroll-behavior:smooth}
+    body{margin:0;color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;background:
+      radial-gradient(circle at 15% 12%,rgba(255,255,255,.8),transparent 28%),
+      radial-gradient(circle at 83% 82%,rgba(85,165,108,.25),transparent 28%),
+      linear-gradient(135deg,#d7e9d2 0%,#accba5 100%);min-height:100vh}
+    button,input,textarea,select{font:inherit}button{cursor:pointer}
+    .workspace{min-height:100vh;display:grid;grid-template-columns:240px minmax(380px,440px) 280px;gap:30px;justify-content:center;align-items:center;padding:28px}
+    .guide,.inspector{background:rgba(248,252,245,.72);backdrop-filter:blur(18px);border:1px solid rgba(255,255,255,.7);border-radius:32px;box-shadow:var(--shadow);padding:22px}
+    .guide{align-self:center}.brand{display:flex;align-items:center;gap:11px;margin-bottom:22px}.brand-mark{width:42px;height:42px;border-radius:15px;background:var(--dark);color:white;display:grid;place-items:center;font-size:21px;box-shadow:0 8px 20px rgba(20,55,35,.2)}
+    .brand b{font-size:17px}.brand small{display:block;color:var(--muted);margin-top:2px}.guide h3,.inspector h3{font-size:12px;color:#849087;letter-spacing:.12em;text-transform:uppercase;margin:8px 0 12px}
+    .screen-jump{width:100%;border:0;background:transparent;border-radius:16px;padding:12px 13px;margin:3px 0;text-align:left;color:#526057;display:flex;align-items:center;gap:10px;transition:.2s}
+    .screen-jump:hover,.screen-jump.active{background:white;color:var(--ink);box-shadow:var(--soft)}.screen-jump span{width:28px;height:28px;border-radius:10px;background:#e7f2e4;display:grid;place-items:center;font-size:13px}.screen-jump.active span{background:var(--green);color:#fff}
+    .guide-note{margin-top:18px;background:var(--dark);color:#eaf4ec;border-radius:22px;padding:16px;font-size:12px;line-height:1.7}.guide-note b{color:#fff}
+    .phone{height:min(900px,calc(100vh - 34px));min-height:720px;background:var(--paper);border:8px solid rgba(248,252,245,.7);border-radius:48px;box-shadow:0 35px 80px rgba(35,69,45,.28);overflow:hidden;position:relative}
+    .phone::before{content:"";position:absolute;z-index:20;left:50%;top:9px;transform:translateX(-50%);width:92px;height:24px;border-radius:99px;background:#19221c}
+    .statusbar{height:42px;padding:15px 22px 0;display:flex;justify-content:space-between;font-size:11px;font-weight:700;position:absolute;z-index:12;left:0;right:0;top:0;pointer-events:none}.status-icons{letter-spacing:2px}
+    .screen{position:absolute;inset:0;padding:50px 18px 92px;overflow-y:auto;overscroll-behavior:contain;display:none;background:linear-gradient(180deg,#f4fbf1 0%,#fbfdf9 46%)}.screen.active{display:block;animation:fade .24s ease}.screen::-webkit-scrollbar{width:0}@keyframes fade{from{opacity:.2;transform:translateY(7px)}to{opacity:1;transform:none}}
+    .top{display:flex;align-items:center;justify-content:space-between;margin:5px 2px 18px}.hello small{color:var(--muted)}.hello h1{font-size:27px;line-height:1.12;margin:5px 0 0;letter-spacing:-.04em}.avatar{width:44px;height:44px;border:4px solid white;border-radius:50%;background:linear-gradient(145deg,#f1d9a5,#df915f);display:grid;place-items:center;font-size:21px;box-shadow:var(--soft)}
+    .icon-btn{border:0;width:42px;height:42px;border-radius:50%;background:#fff;box-shadow:var(--soft);color:var(--ink);display:grid;place-items:center;font-size:19px}.icon-btn.dark{background:var(--dark);color:#fff}
+    .hero{position:relative;overflow:hidden;border-radius:32px;background:linear-gradient(135deg,#254734,#55aa70);color:white;padding:22px;min-height:235px;box-shadow:0 20px 40px rgba(45,104,64,.24)}
+    .hero::before,.hero::after{content:"";position:absolute;border-radius:50%;border:1px solid rgba(255,255,255,.16)}.hero::before{width:260px;height:260px;right:-110px;top:-95px}.hero::after{width:190px;height:190px;right:-60px;top:-60px}
+    .eyebrow{font-size:11px;letter-spacing:.13em;text-transform:uppercase;opacity:.72}.hero h2{font-size:27px;line-height:1.15;margin:9px 0 8px;max-width:260px}.hero p{font-size:13px;opacity:.76;margin:0;line-height:1.6;max-width:280px}.hero-route{display:flex;align-items:center;gap:7px;margin-top:24px;position:relative;z-index:2}.city-dot{background:rgba(255,255,255,.15);border:1px solid rgba(255,255,255,.22);border-radius:99px;padding:7px 10px;font-size:11px;white-space:nowrap}.route-line{height:1px;flex:1;background:rgba(255,255,255,.35);position:relative}.route-line::after{content:"›";position:absolute;right:-1px;top:-9px}.hero-orb{position:absolute;right:20px;top:58px;width:74px;height:74px;border-radius:50%;background:rgba(206,248,199,.16);display:grid;place-items:center;font-size:38px;transform:rotate(-8deg)}
+    .quick-grid{display:grid;grid-template-columns:1fr 1fr;gap:11px;margin-top:14px}.quick{border:1px solid #e5eee2;background:white;border-radius:23px;padding:16px;min-height:118px;box-shadow:var(--soft);text-align:left}.quick strong{display:block;font-size:15px;margin-top:14px}.quick small{color:var(--muted);font-size:11px}.quick-icon{width:36px;height:36px;border-radius:13px;background:var(--lime);display:grid;place-items:center}.quick.dark{background:#202924;color:white}.quick.dark small{color:#afbbb2}.quick.dark .quick-icon{background:#36453a}
+    .section-head{display:flex;align-items:end;justify-content:space-between;margin:22px 3px 12px}.section-head h3{font-size:18px;margin:0}.section-head button{border:0;background:none;color:var(--green);font-size:12px}
+    .trip-row{display:flex;align-items:center;gap:12px;background:#fff;border-radius:22px;padding:13px;box-shadow:var(--soft);margin-bottom:10px}.thumb{width:58px;height:58px;border-radius:18px;background:linear-gradient(145deg,#8fc09c,#dcedcf);display:grid;place-items:center;font-size:28px;flex:0 0 auto}.trip-row strong{font-size:14px}.trip-row p{font-size:11px;color:var(--muted);margin:5px 0}.mini-progress{height:5px;background:#e6eee4;border-radius:99px;overflow:hidden}.mini-progress i{display:block;background:var(--green);height:100%;width:68%;border-radius:99px}
+    .bottom-nav{position:absolute;z-index:15;bottom:12px;left:16px;right:16px;height:68px;border-radius:24px;background:rgba(255,255,255,.9);backdrop-filter:blur(18px);box-shadow:0 12px 35px rgba(34,69,44,.18);display:flex;align-items:center;justify-content:space-around;border:1px solid rgba(255,255,255,.8)}.nav-btn{border:0;background:transparent;color:#9aa39c;font-size:10px;width:55px;display:grid;gap:4px;place-items:center}.nav-btn b{font-size:19px;font-weight:500}.nav-btn.active{color:var(--green)}.nav-main{width:48px;height:48px;border-radius:17px;background:var(--dark);color:white;border:0;font-size:22px;box-shadow:0 10px 22px rgba(27,54,37,.25)}
+    .page-title{display:flex;align-items:center;gap:12px;margin:5px 0 18px}.page-title h2{font-size:22px;margin:0}.page-title p{font-size:11px;color:var(--muted);margin:4px 0 0}.page-title .icon-btn{box-shadow:none;background:#eaf2e7}
+    .card{background:#fff;border:1px solid #e7efe4;border-radius:26px;padding:18px;box-shadow:var(--soft);margin-bottom:13px}.card.tint{background:linear-gradient(145deg,#e2f2d9,#f8fcf5)}.card.dark{background:var(--dark);color:white;border:0}.card-title{display:flex;align-items:center;justify-content:space-between;margin-bottom:14px}.card-title h3{font-size:16px;margin:0}.badge{padding:6px 9px;border-radius:99px;background:var(--lime);color:#39764e;font-size:10px;font-weight:700}.badge.warn{background:#fff1d9;color:#a26c22}.badge.dark{background:#32483a;color:#dff6e5}
+    .route-editor{display:grid;gap:10px}.route-stop{display:flex;align-items:center;gap:11px;position:relative}.route-stop:not(:last-child)::after{content:"";position:absolute;width:2px;height:18px;background:#c7e1c9;left:17px;top:35px}.stop-index{width:36px;height:36px;border-radius:13px;background:var(--green);color:white;display:grid;place-items:center;font-size:12px;font-weight:700}.stop-copy{flex:1}.stop-copy b{font-size:14px}.stop-copy span{display:block;font-size:10px;color:var(--muted);margin-top:2px}.drag{color:#a7b2aa;font-size:18px}
+    .field{margin:14px 0}.field label{display:block;font-size:11px;color:var(--muted);margin:0 0 7px}.field input,.field select,.field textarea{width:100%;border:1px solid #dce8d9;background:#f8fbf6;border-radius:16px;padding:13px;color:var(--ink);outline:none}.field input:focus,.field textarea:focus{border-color:var(--green);box-shadow:0 0 0 3px rgba(53,168,103,.1)}.field-row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+    .btn{border:0;border-radius:18px;padding:14px 18px;background:var(--green);color:white;font-weight:700;width:100%;box-shadow:0 10px 24px rgba(53,168,103,.22);transition:.2s}.btn:active{transform:scale(.98)}.btn.secondary{background:#edf5e9;color:#315b3e;box-shadow:none}.btn.dark{background:var(--dark)}.btn.inline{width:auto;padding:10px 15px;border-radius:14px;font-size:12px}
+    .members{display:flex}.member{width:42px;height:42px;border:3px solid white;border-radius:50%;margin-left:-9px;background:#dbead7;display:grid;place-items:center;font-size:17px}.member:first-child{margin-left:0}.member.add{border:1px dashed #86a48e;background:#f5faf2;color:#4d7659}.member-count{margin-left:auto;text-align:right}.member-count b{display:block;font-size:18px}.member-count small{color:var(--muted)}
+    .status-list{display:grid;gap:9px;margin-top:14px}.person-status{display:flex;align-items:center;gap:10px;padding:9px 0;border-bottom:1px solid #edf2ea}.person-status:last-child{border:0}.person-status .member{width:33px;height:33px;margin:0;border-width:2px;font-size:13px}.person-status div{flex:1}.person-status b{font-size:12px}.person-status small{display:block;color:var(--muted);font-size:10px}.check{color:var(--green);font-weight:900}
+    .steps{display:flex;align-items:center;margin:2px 0 16px}.step{flex:1;height:5px;background:#dfe9dc;margin-right:5px;border-radius:99px}.step.done{background:var(--green)}.step.current{background:linear-gradient(90deg,var(--green) 55%,#dfe9dc 55%)}
+    .chips{display:flex;flex-wrap:wrap;gap:8px}.chip{border:1px solid #d9e7d6;background:#fff;color:#566259;border-radius:99px;padding:9px 13px;font-size:11px}.chip.selected{background:var(--dark);color:#fff;border-color:var(--dark)}
+    .slider-wrap{display:flex;align-items:center;gap:12px}.slider-wrap input{accent-color:var(--green);flex:1}.slider-value{background:var(--lime);padding:7px 9px;border-radius:12px;font-size:11px;min-width:56px;text-align:center}
+    .plan-head{background:linear-gradient(135deg,#d7efcd,#eff8e9);border-radius:28px;padding:19px;margin-bottom:13px;position:relative;overflow:hidden}.plan-head::after{content:"✦";position:absolute;right:15px;top:6px;font-size:70px;color:rgba(53,168,103,.12)}.plan-switch{display:flex;background:rgba(255,255,255,.65);border-radius:15px;padding:4px;margin-top:15px}.plan-option{flex:1;border:0;background:transparent;padding:9px;border-radius:12px;font-size:11px;color:#657066}.plan-option.active{background:var(--dark);color:white}.metrics{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:13px}.metric{background:rgba(255,255,255,.72);border-radius:16px;padding:11px}.metric b{font-size:16px;display:block}.metric small{font-size:9px;color:var(--muted)}
+    .day-tabs{display:flex;gap:7px;overflow:auto;padding:1px 0 11px}.day-tab{flex:0 0 auto;border:0;border-radius:14px;background:#edf3ea;color:#7a847c;padding:9px 12px;font-size:10px}.day-tab.active{background:var(--green);color:#fff}
+    .city-banner{display:flex;align-items:center;justify-content:space-between;background:var(--dark);color:white;border-radius:20px;padding:14px 15px;margin:1px 0 14px}.city-banner small{opacity:.65}.city-banner b{display:block;font-size:15px;margin-top:3px}.city-banner span{font-size:23px}
+    .timeline{position:relative;padding-left:15px}.timeline::before{content:"";position:absolute;left:27px;top:15px;bottom:18px;width:2px;background:#cfe2cc}.timeline-node{display:grid;grid-template-columns:27px 1fr;gap:12px;position:relative;margin-bottom:12px}.node-dot{width:27px;height:27px;border-radius:10px;background:var(--green);color:white;display:grid;place-items:center;font-size:12px;z-index:2;box-shadow:0 0 0 5px var(--paper)}.timeline-node.transit .node-dot{background:var(--warn)}.node-card{background:white;border-radius:21px;padding:13px 14px;box-shadow:var(--soft);border:1px solid #e7eee4;cursor:pointer;transition:.2s}.node-card:hover{transform:translateY(-2px)}.node-top{display:flex;align-items:center;justify-content:space-between}.node-time{font-size:10px;color:var(--green);font-weight:800}.timeline-node.transit .node-time{color:#b97a22}.node-card h4{font-size:14px;margin:5px 0 4px}.node-meta{font-size:10px;color:var(--muted);display:flex;gap:10px}.inspire{display:inline-flex;align-items:center;gap:5px;margin-top:9px;padding:5px 8px;border-radius:9px;background:#fff0f0;color:#d25e61;font-size:9px}
+    .conflict{border-left:4px solid var(--warn);background:#fffaf0}.conflict h3{font-size:15px;margin:0 0 7px}.conflict p{font-size:11px;color:var(--muted);line-height:1.65;margin:0}.choice{display:flex;gap:11px;padding:13px;border:1px solid #dfe9dc;border-radius:18px;margin-top:10px;cursor:pointer}.choice.active{border-color:var(--green);background:#f1faed}.radio{width:19px;height:19px;border:2px solid #b6c4b8;border-radius:50%;display:grid;place-items:center;flex:0 0 auto}.choice.active .radio{border-color:var(--green)}.choice.active .radio::after{content:"";width:9px;height:9px;border-radius:50%;background:var(--green)}.choice b{font-size:12px}.choice p{font-size:10px;color:var(--muted);margin:4px 0 0;line-height:1.5}
+    .vote-card{background:#fff;border-radius:25px;padding:17px;margin-bottom:12px;border:2px solid transparent;box-shadow:var(--soft);transition:.2s}.vote-card.selected{border-color:var(--green)}.vote-card h3{font-size:16px;margin:0}.vote-card .score{font-size:27px;font-weight:800;color:var(--green)}.vote-head{display:flex;justify-content:space-between;align-items:center}.bar-row{display:flex;align-items:center;gap:8px;margin-top:12px;font-size:10px;color:var(--muted)}.bar{height:7px;background:#e7eee5;border-radius:99px;flex:1;overflow:hidden}.bar i{display:block;height:100%;border-radius:99px;background:var(--green)}.vote-actions{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:13px}.vote-actions .btn{padding:11px;font-size:11px}
+    .inspector{align-self:center}.inspector .live-card{background:#fff;border-radius:23px;padding:16px;margin-bottom:12px}.live-card small{color:var(--muted);font-size:10px}.live-card b{display:block;margin:5px 0;font-size:14px}.progress-ring{width:72px;height:72px;border-radius:50%;background:conic-gradient(var(--green) 0 74%,#e2eee0 74%);display:grid;place-items:center;margin:16px auto}.progress-ring::after{content:"74%";width:54px;height:54px;border-radius:50%;background:white;display:grid;place-items:center;font-weight:800}.legend{display:grid;gap:8px;font-size:11px;color:#617066}.legend div{display:flex;justify-content:space-between}.dot{width:8px;height:8px;border-radius:50%;background:var(--green);display:inline-block;margin-right:6px}.dot.orange{background:var(--warn)}.dot.gray{background:#b4c0b6}.hint{font-size:11px;line-height:1.7;color:#657068;border-top:1px solid #e4ede1;padding-top:12px;margin-top:14px}
+    .modal{position:absolute;inset:0;z-index:40;background:rgba(20,36,25,.38);backdrop-filter:blur(5px);display:none;align-items:flex-end}.modal.open{display:flex}.sheet{width:100%;max-height:84%;overflow-y:auto;background:#f9fcf7;border-radius:34px 34px 0 0;padding:11px 18px 28px;animation:rise .25s ease}.grabber{width:45px;height:5px;border-radius:99px;background:#d1ddd0;margin:0 auto 13px}@keyframes rise{from{transform:translateY(60px);opacity:.3}to{transform:none;opacity:1}}
+    .place-cover{height:155px;border-radius:25px;background:linear-gradient(135deg,rgba(27,62,39,.12),rgba(45,158,88,.12)),linear-gradient(145deg,#91c7a4,#dff1cf);position:relative;overflow:hidden;display:flex;align-items:end;padding:17px}.place-cover::before{content:"🏛️";position:absolute;font-size:92px;right:23px;bottom:9px;filter:drop-shadow(0 10px 16px rgba(0,0,0,.14))}.place-cover b{position:relative;background:rgba(255,255,255,.84);backdrop-filter:blur(8px);border-radius:12px;padding:7px 10px;font-size:11px}.detail-title{display:flex;justify-content:space-between;gap:10px;align-items:start;margin:16px 2px 10px}.detail-title h2{font-size:21px;margin:0}.detail-title p{font-size:11px;color:var(--muted);margin:5px 0}.detail-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.detail-stat{background:#eef5eb;border-radius:16px;padding:11px}.detail-stat b{display:block;font-size:12px}.detail-stat small{font-size:9px;color:var(--muted)}.xhs-card{display:flex;gap:12px;background:white;border-radius:20px;padding:10px;box-shadow:var(--soft);margin-top:13px}.xhs-thumb{width:78px;height:82px;border-radius:15px;background:linear-gradient(145deg,#ffb69c,#e26869);display:grid;place-items:center;font-size:31px}.xhs-card div:nth-child(2){flex:1}.xhs-card b{font-size:12px}.xhs-card p{font-size:9px;color:var(--muted);line-height:1.5;margin:6px 0}.xhs-tag{color:#e75e63;font-size:9px}.sheet-close{position:absolute;right:17px;top:16px;z-index:2}
+    .loading{position:absolute;z-index:50;inset:0;background:rgba(244,251,241,.92);backdrop-filter:blur(10px);display:none;place-items:center;text-align:center;padding:45px}.loading.open{display:grid}.loader-orb{width:86px;height:86px;border-radius:31px;background:var(--green);color:#fff;display:grid;place-items:center;font-size:36px;box-shadow:0 18px 36px rgba(53,168,103,.25);animation:pulse 1.2s infinite}@keyframes pulse{50%{transform:scale(1.08) rotate(5deg)}}.loading h2{font-size:20px;margin:20px 0 7px}.loading p{font-size:11px;color:var(--muted);line-height:1.6}.loading-dots{display:flex;justify-content:center;gap:5px;margin-top:14px}.loading-dots i{width:7px;height:7px;background:#b5c9b6;border-radius:50%}.loading-dots i:nth-child(2){background:var(--green)}
+    .toast{position:absolute;z-index:60;left:50%;top:54px;transform:translate(-50%,-15px);background:var(--dark);color:white;padding:11px 16px;border-radius:14px;font-size:11px;opacity:0;pointer-events:none;transition:.25s;white-space:nowrap;box-shadow:var(--shadow)}.toast.show{opacity:1;transform:translate(-50%,0)}
+    @media(max-width:1080px){.workspace{grid-template-columns:minmax(380px,440px) 260px}.guide{display:none}}
+    @media(max-width:760px){body{background:var(--paper)}.workspace{display:block;padding:0}.phone{height:100vh;min-height:620px;width:100%;border:0;border-radius:0;box-shadow:none}.inspector{display:none}.phone::before{display:none}.statusbar{padding-top:max(12px,env(safe-area-inset-top))}.screen{padding-top:max(48px,calc(env(safe-area-inset-top) + 36px))}.bottom-nav{bottom:max(10px,env(safe-area-inset-bottom))}}
+  </style>
+</head>
+<body>
+  <main class="workspace">
+    <aside class="guide">
+      <div class="brand"><div class="brand-mark">旅</div><div><b>旅伴议事厅</b><small>交互原型 · V1.0</small></div></div>
+      <h3>Prototype screens</h3>
+      <button class="screen-jump active" data-screen="home"><span>01</span>旅行首页</button>
+      <button class="screen-jump" data-screen="room"><span>02</span>旅行小队</button>
+      <button class="screen-jump" data-screen="preference"><span>03</span>我的偏好</button>
+      <button class="screen-jump" data-screen="plan"><span>04</span>AI 行程</button>
+      <button class="screen-jump" data-screen="negotiate"><span>05</span>协商室</button>
+      <button class="screen-jump" data-screen="vote"><span>06</span>投票确认</button>
+      <div class="guide-note"><b>可交互提示</b><br>点击城市、偏好标签、方案、日期、时间轴景点、协商选项和投票按钮。原型使用前端 Mock 数据，无需后端。</div>
+    </aside>
+
+    <section class="phone" aria-label="微信小程序原型">
+      <div class="statusbar"><span>09:41</span><span class="status-icons">● ◔ ▰</span></div>
+      <div class="toast" id="toast">已完成</div>
+
+      <section class="screen active" id="home">
+        <div class="top"><div class="hello"><small>早上好，旅行发起人</small><h1>一起计划<br>下一段旅程</h1></div><div class="avatar">🧑🏻</div></div>
+        <article class="hero">
+          <div class="eyebrow">Next journey · 4 days</div><h2>广佛顺<br>城市漫游计划</h2><p>3 座城市 · 5 位成员<br>让每个人的期待都被看见</p><div class="hero-orb">🧭</div>
+          <div class="hero-route"><span class="city-dot">广州</span><i class="route-line"></i><span class="city-dot">佛山</span><i class="route-line"></i><span class="city-dot">顺德</span></div>
+        </article>
+        <div class="quick-grid">
+          <button class="quick dark" data-go="room"><span class="quick-icon">＋</span><strong>创建旅行</strong><small>邀请好友共同规划</small></button>
+          <button class="quick" data-go="room"><span class="quick-icon">⌁</span><strong>加入小队</strong><small>输入朋友的邀请码</small></button>
+        </div>
+        <div class="section-head"><h3>进行中的旅行</h3><button>查看全部</button></div>
+        <div class="trip-row" data-go="room"><div class="thumb">🏮</div><div style="flex:1"><strong>广佛顺城市漫游</strong><p>4 天 · 3 城市 · 4/5 人已提交</p><div class="mini-progress"><i></i></div></div><span>›</span></div>
+        <div class="trip-row"><div class="thumb" style="background:linear-gradient(145deg,#c4ddf0,#ecf5f7)">🌊</div><div style="flex:1"><strong>厦门周末计划</strong><p>2 天 · 已完成</p><div class="mini-progress"><i style="width:100%;background:#8a9f91"></i></div></div><span>›</span></div>
+      </section>
+
+      <section class="screen" id="room">
+        <div class="page-title"><button class="icon-btn" data-go="home">‹</button><div><h2>旅行小队</h2><p>广佛顺城市漫游 · 11月18日出发</p></div><button class="icon-btn" id="shareBtn" style="margin-left:auto">↗</button></div>
+        <div class="steps"><i class="step done"></i><i class="step current"></i><i class="step"></i><i class="step"></i></div>
+        <article class="card tint">
+          <div class="card-title"><h3>城市路线</h3><span class="badge">4 天 3 城</span></div>
+          <div class="route-editor">
+            <div class="route-stop"><span class="stop-index">1</span><div class="stop-copy"><b>广州</b><span>Day 1–2 · 文化与城市漫游</span></div><span class="drag">≡</span></div>
+            <div class="route-stop"><span class="stop-index">2</span><div class="stop-copy"><b>佛山</b><span>Day 3 · 岭南文化与夜游</span></div><span class="drag">≡</span></div>
+            <div class="route-stop"><span class="stop-index">3</span><div class="stop-copy"><b>顺德</b><span>Day 4 · 美食与水乡</span></div><span class="drag">≡</span></div>
+          </div>
+        </article>
+        <article class="card">
+          <div class="card-title"><h3>小队成员</h3><span class="badge warn">4 / 5 已提交</span></div>
+          <div style="display:flex;align-items:center"><div class="members"><span class="member">🧑🏻</span><span class="member">👩🏻</span><span class="member">👨🏻</span><span class="member">👩🏻‍🦰</span><span class="member add">＋</span></div><div class="member-count"><b>5</b><small>旅行伙伴</small></div></div>
+          <div class="status-list">
+            <div class="person-status"><span class="member">🧑🏻</span><div><b>你 · 发起人</b><small>预算 ¥1,600 · 适中节奏</small></div><span class="check">✓</span></div>
+            <div class="person-status"><span class="member">👩🏻</span><div><b>小雨</b><small>摄影打卡 · 必去陈家祠</small></div><span class="check">✓</span></div>
+            <div class="person-status"><span class="member">👨🏻</span><div><b>阿泽</b><small>预算 ¥1,000 · 美食优先</small></div><span class="check">✓</span></div>
+            <div class="person-status"><span class="member">👩🏻‍🦰</span><div><b>Mia</b><small>还差时间限制未填写</small></div><span class="badge warn">填写中</span></div>
+          </div>
+        </article>
+        <button class="btn secondary" data-go="preference" style="margin-bottom:9px">填写我的旅行偏好</button>
+        <button class="btn dark" id="generateBtn">✨ 让 AI 生成候选行程</button>
+      </section>
+
+      <section class="screen" id="preference">
+        <div class="page-title"><button class="icon-btn" data-go="room">‹</button><div><h2>我的旅行偏好</h2><p>你的选择将参与方案评分</p></div></div>
+        <div class="steps"><i class="step done"></i><i class="step done"></i><i class="step current"></i><i class="step"></i></div>
+        <article class="card"><div class="card-title"><h3>个人预算</h3><span class="badge">全程预算</span></div><div class="slider-wrap"><span>¥800</span><input id="budgetRange" type="range" min="800" max="3000" value="1600" step="100"><span class="slider-value" id="budgetValue">¥1,600</span></div><p style="font-size:10px;color:var(--muted);line-height:1.6;margin:13px 0 0">包含景点、餐饮、当地及跨城交通估算，不包含住宿。</p></article>
+        <article class="card"><div class="card-title"><h3>你喜欢什么？</h3><span class="badge">可多选</span></div><div class="chips" id="interestChips"><button class="chip selected">历史文化</button><button class="chip">自然风光</button><button class="chip selected">摄影打卡</button><button class="chip selected">地方美食</button><button class="chip">博物馆</button><button class="chip">购物</button><button class="chip selected">小红书热门</button></div></article>
+        <article class="card"><div class="card-title"><h3>必去景点</h3><span class="badge warn">硬约束</span></div><div class="field"><input value="陈家祠" aria-label="必去景点"></div><div class="chips"><span class="chip selected">陈家祠 ×</span><button class="chip">＋ 添加景点</button></div></article>
+        <article class="card"><div class="card-title"><h3>旅行节奏</h3></div><div class="chips" id="paceChips"><button class="chip">轻松</button><button class="chip selected">适中</button><button class="chip">紧凑</button></div><div class="field"><label>其他限制</label><textarea rows="2">第二天 18:00 前结束，单日步行不超过 90 分钟。</textarea></div></article>
+        <button class="btn" id="savePreference">保存并返回小队</button>
+      </section>
+
+      <section class="screen" id="plan">
+        <div class="page-title"><button class="icon-btn" data-go="room">‹</button><div><h2>AI 候选行程</h2><p>已综合 5 位成员的旅行期待</p></div><button class="icon-btn dark" data-go="negotiate" style="margin-left:auto">!</button></div>
+        <article class="plan-head"><span class="badge">推荐</span><h2 style="font-size:21px;margin:10px 0 5px">城市人文 · 松弛美食线</h2><p style="font-size:11px;color:var(--muted);margin:0">减少折返，兼顾摄影与低预算成员</p><div class="plan-switch"><button class="plan-option active" data-plan="A">方案 A · 均衡</button><button class="plan-option" data-plan="B">方案 B · 丰富</button></div><div class="metrics"><div class="metric"><b id="scoreMetric">88</b><small>综合评分</small></div><div class="metric"><b id="costMetric">¥1,280</b><small>人均估算</small></div><div class="metric"><b id="paceMetric">适中</b><small>旅行节奏</small></div></div></article>
+        <div class="day-tabs"><button class="day-tab active" data-day="1">Day 1</button><button class="day-tab" data-day="2">Day 2</button><button class="day-tab" data-day="3">Day 3</button><button class="day-tab" data-day="4">Day 4</button></div>
+        <div class="city-banner"><div><small id="cityDay">DAY 1 · 广州</small><b id="cityTheme">西关人文漫步</b></div><span id="cityEmoji">🏮</span></div>
+        <div class="timeline" id="timeline"></div>
+        <button class="btn secondary" data-go="negotiate">查看 1 项待协商问题</button>
+      </section>
+
+      <section class="screen" id="negotiate">
+        <div class="page-title"><button class="icon-btn" data-go="plan">‹</button><div><h2>AI 协商室</h2><p>共同取舍，而不是忽略任何人</p></div></div>
+        <div class="steps"><i class="step done"></i><i class="step done"></i><i class="step done"></i><i class="step current"></i></div>
+        <article class="card dark"><div class="card-title"><h3>Agent 检查完成</h3><span class="badge dark">1 项需决定</span></div><p style="font-size:11px;line-height:1.7;color:#c6d3c9;margin:0">预算、开放时间和必去景点均通过。发现 Day 2 的结束时间与 Mia 的限制冲突。</p></article>
+        <article class="card conflict"><span class="badge warn">时间冲突</span><h3 style="margin-top:10px">珠江夜游结束时间过晚</h3><p>当前预计 20:45 结束，但 Mia 需要在 18:00 前离队。请选择大家都能接受的处理方式。</p></article>
+        <div class="choice active"><span class="radio"></span><div><b>将珠江夜游移到 Day 3</b><p>Day 3 从佛山返回广州后参加，增加约 35 分钟交通。</p></div></div>
+        <div class="choice"><span class="radio"></span><div><b>改为白天珠江游船</b><p>保留水上体验，可满足离队时间，但夜景体验降低。</p></div></div>
+        <div class="choice"><span class="radio"></span><div><b>Mia 提前离队，其他人继续</b><p>不改变主行程，但成员共同体验度下降。</p></div></div>
+        <article class="card tint" style="margin-top:13px"><div class="card-title"><h3>调整影响</h3><span class="badge">AI 预估</span></div><div class="metrics"><div class="metric"><b>+35m</b><small>交通时间</small></div><div class="metric"><b>100%</b><small>时间满足</small></div><div class="metric"><b>+¥8</b><small>人均费用</small></div></div></article>
+        <button class="btn dark" id="replanBtn">提交选择并重新规划</button>
+      </section>
+
+      <section class="screen" id="vote">
+        <div class="page-title"><button class="icon-btn" data-go="plan">‹</button><div><h2>选择最终方案</h2><p>当前版本 V2 · 全部约束已通过</p></div></div>
+        <article class="vote-card selected" data-vote="A"><div class="vote-head"><div><span class="badge">AI 推荐</span><h3 style="margin-top:8px">方案 A · 均衡慢游</h3></div><span class="score">91</span></div><p style="font-size:10px;line-height:1.6;color:var(--muted)">低折返、预算友好，Day 3 晚上补充珠江夜游。</p><div class="bar-row"><span>偏好满足</span><div class="bar"><i style="width:91%"></i></div><b>91%</b></div><div class="bar-row"><span>路线效率</span><div class="bar"><i style="width:88%"></i></div><b>88%</b></div><div class="vote-actions"><button class="btn secondary">查看详情</button><button class="btn voteBtn">投给方案 A</button></div></article>
+        <article class="vote-card" data-vote="B"><div class="vote-head"><div><span class="badge warn">景点更多</span><h3 style="margin-top:8px">方案 B · 丰富探索</h3></div><span class="score" style="color:#8b9e90">84</span></div><p style="font-size:10px;line-height:1.6;color:var(--muted)">增加两个热门景点，行程更紧凑且预算略高。</p><div class="bar-row"><span>偏好满足</span><div class="bar"><i style="width:86%;background:#8da195"></i></div><b>86%</b></div><div class="bar-row"><span>路线效率</span><div class="bar"><i style="width:78%;background:#8da195"></i></div><b>78%</b></div><div class="vote-actions"><button class="btn secondary">查看详情</button><button class="btn voteBtn">投给方案 B</button></div></article>
+        <article class="card"><div class="card-title"><h3>投票进度</h3><span class="badge" id="voteCount">3 / 5 已投票</span></div><div class="members"><span class="member">🧑🏻</span><span class="member">👩🏻</span><span class="member">👨🏻</span><span class="member" style="filter:grayscale(1);opacity:.45">👩🏻‍🦰</span><span class="member" style="filter:grayscale(1);opacity:.45">🧔🏻</span></div></article>
+        <button class="btn dark" id="confirmBtn">确认最终行程</button>
+      </section>
+
+      <nav class="bottom-nav"><button class="nav-btn active" data-go="home"><b>⌂</b>首页</button><button class="nav-btn" data-go="room"><b>♧</b>小队</button><button class="nav-main" data-go="plan">✦</button><button class="nav-btn" data-go="plan"><b>≋</b>行程</button><button class="nav-btn" data-go="vote"><b>◎</b>投票</button></nav>
+
+      <div class="modal" id="placeModal"><div class="sheet"><div class="grabber"></div><button class="icon-btn sheet-close" id="closeModal">×</button><div class="place-cover"><b>小队推荐度 94%</b></div><div class="detail-title"><div><h2 id="detailName">陈家祠</h2><p id="detailAddress">广州 · 荔湾区中山七路</p></div><span class="badge">历史文化</span></div><div class="detail-grid"><div class="detail-stat"><b>09:00–17:30</b><small>开放时间</small></div><div class="detail-stat"><b>约 90 分钟</b><small>建议停留</small></div><div class="detail-stat"><b>¥10</b><small>门票估算</small></div></div><div class="section-head"><h3>灵感攻略</h3><button>共 6 篇</button></div><div class="xhs-card"><div class="xhs-thumb">📷</div><div><span class="xhs-tag">小红书灵感</span><br><b id="xhsTitle">岭南建筑拍照机位合集</b><p>适合下午侧光，屋脊、木雕与长廊是推荐打卡位。</p><button class="btn inline" id="xhsBtn">查看相关攻略 ↗</button></div></div></div></div>
+      <div class="loading" id="loading"><div><div class="loader-orb">✦</div><h2 id="loadingTitle">AI 正在组织旅行议会</h2><p id="loadingText">整合成员需求 · 分配城市日期<br>检查跨城交通与景点开放时间</p><div class="loading-dots"><i></i><i></i><i></i></div></div></div>
+    </section>
+
+    <aside class="inspector">
+      <h3>Live trip status</h3>
+      <div class="live-card"><small>当前旅行</small><b>广佛顺城市漫游</b><div class="progress-ring"></div><div class="legend"><div><span><i class="dot"></i>需求已提交</span><b>4 人</b></div><div><span><i class="dot orange"></i>待填写</span><b>1 人</b></div><div><span><i class="dot gray"></i>规划版本</span><b>V2</b></div></div></div>
+      <div class="live-card"><small>产品重点</small><b>多人协商，而非单人攻略</b><p class="hint">原型将城市路线、成员偏好、AI 校验、冲突协商和投票串成一个完整闭环。</p></div>
+      <div class="live-card"><small>视觉语言</small><b>Fresh green · Soft cards</b><p class="hint">浅绿与白色为主，使用大圆角、磨砂层次、柔和阴影和黑绿色强调按钮。</p></div>
+    </aside>
+  </main>
+  <script>
+    const screens=[...document.querySelectorAll('.screen')];
+    const jumps=[...document.querySelectorAll('.screen-jump')];
+    const toast=document.getElementById('toast');
+    const timeline=document.getElementById('timeline');
+    const dayData={
+      1:{city:'广州',theme:'西关人文漫步',emoji:'🏮',nodes:[['09:30','poi','陈家祠','历史文化 · 90 分钟','小红书 6 篇攻略'],['11:30','poi','永庆坊','街区漫步 · 午餐','小红书 12 篇攻略'],['15:00','poi','沙面岛','摄影打卡 · 100 分钟','小红书 18 篇攻略']]},
+      2:{city:'广州',theme:'城市艺术与江景',emoji:'🌆',nodes:[['10:00','poi','广东省博物馆','展览参观 · 120 分钟','小红书 9 篇攻略'],['13:20','poi','花城广场','城市漫步 · 70 分钟','小红书 7 篇攻略'],['17:10','poi','白天珠江游船','已调整 · 50 分钟','小红书 5 篇攻略']]},
+      3:{city:'佛山',theme:'岭南功夫与夜游',emoji:'🦁',nodes:[['08:40','transit','广州 → 佛山','地铁 · 70 分钟','预计 ¥12'],['10:20','poi','佛山祖庙','岭南文化 · 100 分钟','小红书 8 篇攻略'],['14:30','poi','岭南天地','街区美食 · 130 分钟','小红书 14 篇攻略'],['19:20','transit','佛山 → 广州','地铁 · 70 分钟','晚间珠江夜游']]},
+      4:{city:'顺德',theme:'寻味水乡一日',emoji:'🥢',nodes:[['08:30','transit','广州 → 顺德','城际 · 45 分钟','预计 ¥25'],['10:00','poi','清晖园','园林游览 · 90 分钟','小红书 11 篇攻略'],['12:10','poi','华盖路步行街','顺德美食 · 120 分钟','小红书 20 篇攻略'],['15:00','poi','顺峰山公园','轻松收尾 · 100 分钟','小红书 10 篇攻略']]}
+    };
+    function showScreen(id){
+      screens.forEach(s=>s.classList.toggle('active',s.id===id));
+      jumps.forEach(j=>j.classList.toggle('active',j.dataset.screen===id));
+      document.querySelectorAll('.nav-btn').forEach(n=>n.classList.toggle('active',n.dataset.go===id));
+      const target=document.getElementById(id); if(target) target.scrollTop=0;
+      if(id==='plan') renderDay(document.querySelector('.day-tab.active')?.dataset.day||'1');
+    }
+    function notify(message){toast.textContent=message;toast.classList.add('show');setTimeout(()=>toast.classList.remove('show'),1900)}
+    document.querySelectorAll('[data-go]').forEach(el=>el.addEventListener('click',()=>showScreen(el.dataset.go)));
+    jumps.forEach(el=>el.addEventListener('click',()=>showScreen(el.dataset.screen)));
+    document.getElementById('shareBtn').onclick=()=>notify('邀请卡片已生成 · 房间码 GFSS24');
+    document.querySelectorAll('#interestChips .chip').forEach(c=>c.onclick=()=>c.classList.toggle('selected'));
+    document.querySelectorAll('#paceChips .chip').forEach(c=>c.onclick=()=>{document.querySelectorAll('#paceChips .chip').forEach(x=>x.classList.remove('selected'));c.classList.add('selected')});
+    const range=document.getElementById('budgetRange');range.oninput=()=>document.getElementById('budgetValue').textContent='¥'+Number(range.value).toLocaleString();
+    document.getElementById('savePreference').onclick=()=>{notify('偏好已保存');setTimeout(()=>showScreen('room'),500)};
+    function fakeLoad(title,text,next){document.getElementById('loadingTitle').textContent=title;document.getElementById('loadingText').innerHTML=text;document.getElementById('loading').classList.add('open');setTimeout(()=>{document.getElementById('loading').classList.remove('open');showScreen(next);notify('候选行程已生成')},1500)}
+    document.getElementById('generateBtn').onclick=()=>fakeLoad('AI 正在组织旅行议会','整合成员需求 · 分配城市日期<br>检查跨城交通与景点开放时间','plan');
+    function renderDay(day){
+      const data=dayData[day];document.getElementById('cityDay').textContent=`DAY ${day} · ${data.city}`;document.getElementById('cityTheme').textContent=data.theme;document.getElementById('cityEmoji').textContent=data.emoji;
+      timeline.innerHTML=data.nodes.map(n=>`<div class="timeline-node ${n[1]==='transit'?'transit':''}"><span class="node-dot">${n[1]==='transit'?'↗':'•'}</span><article class="node-card" data-place="${n[2]}"><div class="node-top"><span class="node-time">${n[0]}</span><span style="font-size:16px">›</span></div><h4>${n[2]}</h4><div class="node-meta"><span>${n[3]}</span></div><span class="inspire">${n[1]==='transit'?'🚆':'♥'} ${n[4]}</span></article></div>`).join('');
+      timeline.querySelectorAll('.node-card').forEach(card=>card.onclick=()=>openPlace(card.dataset.place));
+    }
+    document.querySelectorAll('.day-tab').forEach(t=>t.onclick=()=>{document.querySelectorAll('.day-tab').forEach(x=>x.classList.remove('active'));t.classList.add('active');renderDay(t.dataset.day)});
+    document.querySelectorAll('.plan-option').forEach(p=>p.onclick=()=>{document.querySelectorAll('.plan-option').forEach(x=>x.classList.remove('active'));p.classList.add('active');const b=p.dataset.plan==='B';document.getElementById('scoreMetric').textContent=b?'84':'88';document.getElementById('costMetric').textContent=b?'¥1,480':'¥1,280';document.getElementById('paceMetric').textContent=b?'紧凑':'适中';notify(b?'已切换至丰富探索方案':'已切换至均衡方案')});
+    const modal=document.getElementById('placeModal');function openPlace(name){document.getElementById('detailName').textContent=name;document.getElementById('detailAddress').textContent=name.includes('→')?'跨城交通节点 · 预计时间':'城市景点 · 推荐游览节点';document.getElementById('xhsTitle').textContent=name+'真实体验与拍照攻略';modal.classList.add('open')};document.getElementById('closeModal').onclick=()=>modal.classList.remove('open');modal.onclick=e=>{if(e.target===modal)modal.classList.remove('open')};document.getElementById('xhsBtn').onclick=()=>notify('原型演示：已复制小红书攻略链接');
+    document.querySelectorAll('.choice').forEach(c=>c.onclick=()=>{document.querySelectorAll('.choice').forEach(x=>x.classList.remove('active'));c.classList.add('active')});
+    document.getElementById('replanBtn').onclick=()=>fakeLoad('AI 正在重新规划','已收到成员选择 · 调整 Day 3<br>重新检查预算、时间与路线可行性','vote');
+    document.querySelectorAll('.vote-card').forEach(card=>card.onclick=e=>{if(e.target.closest('.btn.secondary'))return;document.querySelectorAll('.vote-card').forEach(x=>x.classList.remove('selected'));card.classList.add('selected')});
+    document.querySelectorAll('.voteBtn').forEach(btn=>btn.onclick=e=>{e.stopPropagation();const card=btn.closest('.vote-card');document.querySelectorAll('.vote-card').forEach(x=>x.classList.remove('selected'));card.classList.add('selected');document.getElementById('voteCount').textContent='4 / 5 已投票';notify('你的选择已提交')});
+    document.getElementById('confirmBtn').onclick=()=>{notify('最终行程已锁定 · 可以分享给小队');document.getElementById('confirmBtn').textContent='✓ 行程已确认';document.getElementById('confirmBtn').style.background='#35a867'};
+    renderDay('1');
+  </script>
+</body>
+</html>
