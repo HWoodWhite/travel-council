@@ -2,6 +2,9 @@
   "id": "demo-trip",
   "title": "广佛顺城市漫游",
   "start_date": "2026-11-18",
+  "start_time": "09:00",
+  "end_date": "2026-11-21",
+  "end_time": "18:00",
   "days": 4,
   "status": "collecting",
   "current_version": 1,
@@ -11,7 +14,7 @@
     {"city": "顺德", "day_start": 4, "day_end": 4, "theme": "美食与水乡"}
   ],
   "members": [
-    {"id": "m1", "nickname": "你", "submitted": true, "avatar": "🧑🏻"},
+    {"id": "m1", "nickname": "你", "submitted": true, "avatar": "🧑🏻", "role": "organizer"},
     {"id": "m2", "nickname": "小雨", "submitted": true, "avatar": "👩🏻"},
     {"id": "m3", "nickname": "阿泽", "submitted": true, "avatar": "👨🏻"},
     {"id": "m4", "nickname": "Mia", "submitted": false, "avatar": "👩🏻‍🦰"},

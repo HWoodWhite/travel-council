@@ -1,12 +1,23 @@
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
+from pathlib import Path
 
-from .models import PlanListResponse, Trip
-from .store import PLANS, TRIPS, generate_demo_plans
+from .routers import (
+    auth_router,
+    decisions_router,
+    feedback_router,
+    members_router,
+    plans_router,
+    preferences_router,
+    system_router,
+    trips_router,
+    users_router,
+)
 
 
 app = FastAPI(
-    title="旅伴议事厅 API",
+    title="一路合拍 API",
     version="0.1.0",
     description="课程项目的可运行后端骨架，当前使用 Mock 规划数据。",
 )
@@ -19,34 +30,16 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+AVATAR_DIR = Path(__file__).resolve().parents[1] / "data" / "avatars"
+AVATAR_DIR.mkdir(parents=True, exist_ok=True)
+app.mount("/static/avatars", StaticFiles(directory=AVATAR_DIR), name="avatars")
 
-@app.get("/health")
-def health():
-    return {"status": "ok", "service": "travel-council-api"}
-
-
-@app.get("/api/trips/{trip_id}", response_model=Trip)
-def get_trip(trip_id: str):
-    trip = TRIPS.get(trip_id)
-    if trip is None:
-        raise HTTPException(status_code=404, detail="旅行房间不存在")
-    return trip
-
-
-@app.post("/api/trips/{trip_id}/generate", response_model=PlanListResponse)
-def generate_plans(trip_id: str):
-    if trip_id not in TRIPS:
-        raise HTTPException(status_code=404, detail="旅行房间不存在")
-    plans = generate_demo_plans(trip_id)
-    return PlanListResponse(trip_id=trip_id, version=1, plans=plans)
-
-
-@app.get("/api/trips/{trip_id}/plans", response_model=PlanListResponse)
-def get_plans(trip_id: str):
-    if trip_id not in TRIPS:
-        raise HTTPException(status_code=404, detail="旅行房间不存在")
-    plans = PLANS.get(trip_id)
-    if plans is None:
-        plans = generate_demo_plans(trip_id)
-    return PlanListResponse(trip_id=trip_id, version=1, plans=plans)
-
+app.include_router(system_router)
+app.include_router(auth_router)
+app.include_router(users_router)
+app.include_router(trips_router)
+app.include_router(members_router)
+app.include_router(preferences_router)
+app.include_router(plans_router)
+app.include_router(decisions_router)
+app.include_router(feedback_router)

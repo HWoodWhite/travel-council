@@ -20,6 +20,9 @@ backend/__pycache__/
 backend/**/__pycache__/
 backend/.pytest_cache/
 backend/*.db
+backend/data/*.db
+backend/data/avatars/
+backend/data/reset-backup/
 
 # Logs and temporary files
 *.log

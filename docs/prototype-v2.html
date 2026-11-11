@@ -1,0 +1,581 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>智游plan｜产品全流程交接原型</title>
+  <style>
+    :root {
+      --ink: #17251d;
+      --muted: #738078;
+      --green: #2faa67;
+      --green-dark: #183e2b;
+      --green-soft: #dff1d8;
+      --canvas: #eef5eb;
+      --line: #dbe6da;
+      --white: #fff;
+      --amber: #e7a23b;
+      --red: #c95852;
+      --gray: #9aa59f;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; color: var(--ink); background: #1f2421; font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; }
+    button, input, textarea { font: inherit; }
+    button { cursor: pointer; }
+    .app { min-height: 100vh; display: grid; grid-template-columns: 300px minmax(390px, 1fr) 340px; }
+    .panel { height: 100vh; overflow: auto; background: #f7faf6; padding: 28px 22px; }
+    .panel.left { border-right: 1px solid #d8dfd7; }
+    .panel.right { border-left: 1px solid #d8dfd7; }
+    .eyebrow { color: var(--green); font-size: 12px; letter-spacing: 3px; font-weight: 700; }
+    h1 { margin: 8px 0 6px; font-size: 27px; }
+    .lead { margin: 0 0 18px; color: var(--muted); font-size: 14px; line-height: 1.65; }
+    .truth { padding: 13px; border-radius: 14px; background: #fff5dd; color: #76541e; font-size: 13px; line-height: 1.55; }
+    .nav-group { margin-top: 22px; }
+    .nav-title { margin: 0 0 8px; color: var(--muted); font-size: 12px; font-weight: 700; }
+    .nav { display: grid; gap: 7px; }
+    .nav button { width: 100%; border: 0; border-radius: 12px; background: transparent; padding: 11px 12px; text-align: left; color: #4d5b53; font-weight: 650; }
+    .nav button:hover, .nav button.active { color: var(--green-dark); background: var(--green-soft); }
+    .nav button span { float: right; color: #7b8a80; font-size: 11px; font-weight: 500; }
+    .switch { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; margin-top: 8px; }
+    .switch button { border: 1px solid var(--line); background: white; color: var(--muted); border-radius: 10px; padding: 9px; }
+    .switch button.active { border-color: var(--green); background: var(--green-soft); color: var(--green-dark); font-weight: 700; }
+    .stage { height: 100vh; overflow: auto; display: grid; place-items: start center; padding: 30px; background: radial-gradient(circle at 50% 10%, #52675a, #262d28 58%); }
+    .phone { width: 390px; min-height: 830px; overflow: hidden; border: 10px solid #101311; border-radius: 48px; background: var(--canvas); box-shadow: 0 24px 70px rgba(0,0,0,.35); position: relative; }
+    .statusbar { height: 47px; padding: 17px 19px 0; display: flex; justify-content: space-between; font-size: 13px; font-weight: 700; }
+    .capsule { width: 76px; height: 27px; border-radius: 16px; background: #fff; border: 1px solid #d0d6d1; display: grid; place-items: center; letter-spacing: 3px; }
+    .topbar { height: 57px; padding: 0 20px; display: flex; align-items: center; justify-content: space-between; font-size: 18px; font-weight: 750; }
+    .topbar.blank { height: 14px; }
+    .screen { min-height: 656px; padding: 14px 20px 100px; }
+    .page-kicker { margin-bottom: 6px; color: #388d5c; font-size: 11px; font-weight: 700; letter-spacing: 2px; }
+    .page-title { margin: 0; font-size: 32px; line-height: 1.2; }
+    .page-sub { margin: 7px 0 18px; color: var(--muted); font-size: 14px; line-height: 1.5; }
+    .card { margin: 12px 0; padding: 18px; border: 1px solid var(--line); border-radius: 24px; background: var(--white); box-shadow: 0 8px 24px rgba(37, 75, 49, .05); }
+    .card.dark { color: white; background: var(--green-dark); border-color: var(--green-dark); }
+    .card.soft { background: #e8f6df; }
+    .card h3 { margin: 0 0 10px; font-size: 18px; }
+    .meta { color: var(--muted); font-size: 13px; line-height: 1.55; }
+    .dark .meta { color: #d2e3d8; }
+    .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .stack { display: grid; gap: 10px; }
+    .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 14px; }
+    .btn { min-height: 48px; border: 0; border-radius: 15px; padding: 0 14px; display: flex; align-items: center; justify-content: center; color: white; background: var(--green-dark); font-weight: 750; }
+    .btn.light { color: var(--green-dark); background: #f4f8f2; border: 1px solid #dce6da; }
+    .btn.green { background: var(--green); }
+    .btn.disabled { color: #5b7464; background: #dcebd8; cursor: default; }
+    .btn.full { width: 100%; }
+    .icon-btn { width: 48px; height: 48px; flex: 0 0 48px; border: 0; border-radius: 15px; background: var(--green-dark); color: white; font-size: 29px; line-height: 48px; text-align: center; }
+    .tag, .status { display: inline-flex; align-items: center; min-height: 25px; padding: 3px 9px; border-radius: 999px; background: #eaf3e8; color: #46705a; font-size: 11px; font-weight: 700; }
+    .status.done { background: #dff4e4; color: #277d4c; }
+    .status.partial { background: #fff0d7; color: #956321; }
+    .status.todo { background: #f4e4e1; color: #a74f49; }
+    .input { width: 100%; min-height: 50px; border: 1px solid var(--line); border-radius: 14px; padding: 13px; color: #536057; background: #f8faf7; }
+    textarea.input { min-height: 105px; resize: none; }
+    .member { display: grid; grid-template-columns: 43px 1fr auto; align-items: center; gap: 10px; padding: 11px 0; border-bottom: 1px solid #e5ece4; }
+    .member:last-child { border-bottom: 0; }
+    .avatar { width: 43px; height: 43px; border-radius: 50%; object-fit: cover; display: grid; place-items: center; background: #d9ead4; color: #2b6844; font-weight: 800; overflow: hidden; }
+    .avatar.photo { background: linear-gradient(135deg, #f2c68e, #70b886); color: white; }
+    .danger { border: 0; border-radius: 10px; padding: 8px 10px; color: var(--red); background: #fff0ed; font-size: 12px; font-weight: 700; }
+    .trash { width: 42px; height: 42px; border: 0; border-radius: 12px; color: #89958e; background: #eef1ee; font-size: 19px; }
+    .stats { display: grid; grid-template-columns: repeat(3,1fr); gap: 8px; }
+    .stat { padding: 12px 5px; text-align: center; border: 1px solid var(--line); border-radius: 15px; background: white; }
+    .stat b { display: block; color: #288253; font-size: 21px; }
+    .trip { position: relative; }
+    .trip .corner { position: absolute; top: 16px; right: 16px; }
+    .avatars { display: flex; align-items: center; }
+    .avatars .avatar { width: 30px; height: 30px; margin-right: -5px; border: 2px solid white; font-size: 10px; }
+    .tabs { display: grid; grid-template-columns: repeat(3,1fr); gap: 5px; padding: 5px; background: #e5ede3; border-radius: 14px; }
+    .tabs button { border: 0; border-radius: 10px; padding: 9px 4px; background: transparent; color: #6e7e73; font-size: 12px; }
+    .tabs button.active { background: white; color: #20563a; font-weight: 750; }
+    .field-title { margin: 15px 0 7px; font-size: 14px; font-weight: 750; }
+    .required { color: var(--red); }
+    .choice-grid { display: grid; grid-template-columns: repeat(3,1fr); gap: 7px; }
+    .choice { padding: 12px 4px; border: 1px solid var(--line); border-radius: 13px; text-align: center; background: #f6f9f4; color: #5b6a60; font-size: 13px; }
+    .choice.selected { border-color: var(--green); color: #226a43; background: #e4f4de; font-weight: 700; }
+    .feedback-option { width: 100%; display: flex; align-items: flex-start; gap: 12px; padding: 15px; border: 1px solid var(--line); border-radius: 18px; background: white; color: var(--ink); text-align: left; }
+    .feedback-option.selected { border: 2px solid var(--green); background: #eef8ec; }
+    .radio { width: 22px; height: 22px; flex: 0 0 22px; border: 2px solid #b8c7bc; border-radius: 50%; margin-top: 1px; }
+    .feedback-option.selected .radio { border: 6px solid var(--green); }
+    .feedback-option b { display: block; margin-bottom: 4px; font-size: 16px; }
+    .feedback-option .meta { margin: 0; }
+    .feedback-form { margin-top: 12px; padding: 17px; border: 1px solid var(--line); border-radius: 20px; background: white; }
+    .progress { height: 8px; overflow: hidden; border-radius: 999px; background: #e4ece3; }
+    .progress i { display: block; height: 100%; border-radius: inherit; background: var(--green); }
+    .feedback-person { display: grid; grid-template-columns: 43px 1fr auto; gap: 10px; align-items: start; padding: 13px 0; border-bottom: 1px solid #e7ede6; }
+    .feedback-person:last-child { border-bottom: 0; }
+    .quote { margin-top: 8px; padding: 10px 12px; border-radius: 12px; background: #f2f6f0; color: #536158; font-size: 12px; line-height: 1.6; }
+    .flow-step { display: grid; grid-template-columns: 30px 1fr; gap: 10px; padding: 10px 0; }
+    .flow-step > span { width: 28px; height: 28px; display: grid; place-items: center; border-radius: 50%; background: var(--green-soft); color: #277d4c; font-weight: 800; font-size: 12px; }
+    .flow-step b { display: block; font-size: 14px; }
+    .version-strip { display: grid; grid-template-columns: repeat(3,1fr); gap: 7px; margin: 12px 0; }
+    .version { padding: 10px 5px; border: 1px solid var(--line); border-radius: 13px; background: white; text-align: center; color: var(--muted); font-size: 11px; }
+    .version.active { border-color: var(--green); background: var(--green-soft); color: var(--green-dark); font-weight: 800; }
+    .metric-grid { display: grid; grid-template-columns: repeat(3,1fr); gap: 8px; margin-top: 12px; }
+    .metric { padding: 12px 5px; border-radius: 14px; background: rgba(255,255,255,.76); text-align: center; }
+    .metric b { display: block; font-size: 20px; }
+    .metric small { color: var(--muted); font-size: 10px; }
+    .validation { display: flex; align-items: center; gap: 9px; margin-top: 12px; padding: 12px; border-radius: 15px; background: white; }
+    .plan-node { width: 100%; display: block; margin: 10px 0; padding: 15px; border: 1px solid var(--line); border-radius: 18px; background: white; color: var(--ink); text-align: left; cursor: pointer; }
+    .plan-node:hover { border-color: #8ec59d; box-shadow: 0 8px 22px rgba(37, 91, 55, .08); }
+    .plan-node .time { color: var(--green); font-weight: 800; font-size: 13px; }
+    .plan-node h3 { margin: 7px 0 4px; }
+    .node-arrow { float: right; margin-left: 8px; color: #789083; font-size: 22px; }
+    .callout { padding: 13px; border-radius: 15px; background: #fff4df; color: #76501f; font-size: 13px; line-height: 1.55; }
+    .detail-overlay { position: absolute; inset: 0; z-index: 30; display: flex; align-items: flex-end; background: rgba(17, 35, 24, .42); }
+    .detail-sheet { width: 100%; max-height: 92%; overflow: auto; padding: 9px 20px 28px; border-radius: 30px 30px 0 0; background: #f7fbf4; }
+    .sheet-grabber { width: 48px; height: 5px; margin: 0 auto 13px; border-radius: 999px; background: #c9d5cb; }
+    .detail-cover { height: 150px; display: flex; align-items: flex-end; padding: 17px; border-radius: 24px; background: linear-gradient(135deg,#d8edd1,#8fb996); }
+    .detail-cover .tag { background: rgba(255,255,255,.86); color: var(--green-dark); }
+    .detail-stats { display: grid; grid-template-columns: repeat(3,1fr); gap: 8px; margin: 14px 0; }
+    .detail-stat { padding: 12px 4px; border-radius: 14px; background: white; text-align: center; }
+    .detail-stat b { display: block; font-size: 13px; }
+    .inspiration { display: grid; grid-template-columns: 68px 1fr; gap: 12px; padding: 12px; border-radius: 18px; background: white; }
+    .inspiration-thumb { display: grid; place-items: center; min-height: 92px; border-radius: 14px; background: #f2d9d2; font-size: 28px; }
+    .editor-node { width: 100%; padding: 13px; border: 1px solid var(--line); border-radius: 15px; background: white; color: var(--ink); text-align: left; }
+    .editor-node.active { border: 2px solid var(--green); background: #edf8eb; }
+    .editor-actions { display: grid; grid-template-columns: repeat(2,1fr); gap: 8px; }
+    .editor-action { min-height: 44px; border: 1px solid var(--line); border-radius: 13px; background: white; color: #526158; font-weight: 700; }
+    .timeline { border-left: 2px solid #c7dfc5; margin-left: 6px; padding-left: 18px; }
+    .node { position: relative; margin: 14px 0; }
+    .node:before { content:""; position: absolute; left: -25px; top: 5px; width: 11px; height: 11px; border-radius: 50%; background: var(--green); border: 3px solid #eaf5e7; }
+    .empty { border: 1px dashed #bfd5bd; border-radius: 22px; background: rgba(255,255,255,.7); padding: 34px 20px; text-align: center; }
+    .bottom { position: absolute; left: 0; right: 0; bottom: 0; height: 82px; padding: 11px 15px 20px; display: grid; grid-template-columns: repeat(4,1fr); background: white; border-top: 1px solid #edf1ed; }
+    .bottom button { border: 0; background: transparent; color: #99a79f; font-size: 11px; }
+    .bottom button.active { color: var(--green); font-weight: 750; }
+    .bottom i { display: block; height: 24px; margin-bottom: 3px; font-size: 20px; font-style: normal; }
+    .note-card { margin-bottom: 12px; padding: 14px; border-radius: 14px; background: white; border: 1px solid var(--line); }
+    .note-card strong { display: block; margin-bottom: 6px; }
+    .note-card p { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.55; }
+    .legend { display: grid; gap: 8px; margin-top: 14px; }
+    .legend div { display: flex; gap: 8px; align-items: flex-start; color: #59675e; font-size: 12px; line-height: 1.45; }
+    .toast { position: absolute; left: 50%; bottom: 96px; transform: translateX(-50%); min-width: 220px; padding: 12px 16px; border-radius: 12px; background: rgba(20,37,27,.92); color: white; text-align: center; font-size: 13px; opacity: 0; pointer-events: none; transition: opacity .18s; }
+    .toast.show { opacity: 1; }
+    @media (max-width: 1050px) {
+      .app { grid-template-columns: 240px 1fr; }
+      .panel.right { display: none; }
+    }
+    @media (max-width: 720px) {
+      .app { display: block; }
+      .panel.left { height: auto; }
+      .stage { height: auto; padding: 18px 4px; }
+      .phone { width: min(390px, 96vw); }
+    }
+  </style>
+</head>
+<body>
+  <main class="app">
+    <aside class="panel left">
+      <div class="eyebrow">PRODUCT FLOW + CODE BASELINE</div>
+      <h1>智游plan 原型</h1>
+      <p class="lead">更新时间 2026-11-11。既展示当前代码，也完整设计尚待开发的 AI 规划闭环。</p>
+      <div class="truth"><b>重要：</b>导航中的“未实现”页面是后续产品设计，不代表已有代码。当前行程仍为固定 Mock 数据。</div>
+      <div class="nav-group">
+        <p class="nav-title">当前页面</p>
+        <nav class="nav" id="screenNav"></nav>
+      </div>
+      <div class="nav-group">
+        <p class="nav-title">旅行小队角色预览</p>
+        <div class="switch" id="roleSwitch">
+          <button data-role="organizer" class="active">发起人</button>
+          <button data-role="member">普通成员</button>
+        </div>
+      </div>
+    </aside>
+
+    <section class="stage">
+      <div class="phone">
+        <div class="statusbar"><span>09:41</span><span class="capsule">••• ◎</span></div>
+        <div id="phone"></div>
+        <div class="toast" id="toast"></div>
+      </div>
+    </section>
+
+    <aside class="panel right">
+      <div class="eyebrow">HANDOFF NOTES</div>
+      <h1 id="noteTitle">页面说明</h1>
+      <p class="lead" id="noteIntro"></p>
+      <div id="notes"></div>
+      <div class="legend">
+        <div><span class="status done">已实现</span><span>当前有真实前后端代码。</span></div>
+        <div><span class="status partial">部分实现</span><span>存在 Mock、仅本地或轮询等限制。</span></div>
+        <div><span class="status todo">未实现</span><span>后续目标，当前不可作为成品演示。</span></div>
+      </div>
+    </aside>
+  </main>
+
+  <script>
+    const state = {
+      screen: 'home', role: 'organizer', todoTab: 'pending', submitted: false,
+      feedbackChoice: 'accept', organizerFeedbackSubmitted: false, memberFeedbackSubmitted: false,
+      version: 1, selectedNode: null, editingNode: 'shamian', locked: false, manualSaved: false
+    };
+
+    const screens = [
+      ['onboarding', '首次身份完善', '已实现'],
+      ['home', '首页', '已实现'],
+      ['travel', '我的旅行', '已实现'],
+      ['room', '旅行小队', '已实现'],
+      ['preference', '填写旅行需求', '已实现'],
+      ['todo', '待办', '已实现'],
+      ['profile', '我的', '已实现'],
+      ['recycle', '回收站', '已实现'],
+      ['plan', '行程结果', '部分实现'],
+      ['conflict', 'AI 冲突问询', '未实现'],
+      ['feedback', '成员行程反馈', '未实现'],
+      ['feedbackSummary', '发起人反馈总览', '未实现'],
+      ['revision', '修订与版本流转', '未实现'],
+      ['manualEdit', '发起人人工编辑', '未实现'],
+      ['final', '最终确认', '未实现'],
+      ['future', '后续规划闭环', '未实现']
+    ];
+
+    const notes = {
+      onboarding: ['头像、昵称、性别三项必填。', '性别只提供“女/男”。', '正式跨设备恢复依赖微信 OpenID 与同一后端。'],
+      home: ['顶部名称为“智游plan”。', '创建/加入是主入口；下方才展示任务和正在进行。', '已解散、已结束、被踢或个人删除的旅行不得出现。'],
+      travel: ['列表按时间分组并可搜索。', '卡片展示真实成员头像。', '发起人对未结束旅行可解散；已结束/已解散才可个人删除。'],
+      room: ['发起人和普通成员都能查看、复制邀请码并分享邀请。', '只有发起人可踢人、审批再次加入和启动生成。', '需求答案私有，只展示成员是否提交。'],
+      preference: ['预算、旅行节奏必填。', '最终提交后前后端同时锁定。', '模板只保存在当前设备，本质是关键词解析，不是 AI。'],
+      todo: ['本人要做的放“待处理”，依赖他人的放“等待中”。', '再次加入审批属于发起人待办。', '数据通过前台轮询近实时更新。'],
+      profile: ['头像、昵称、性别统一在编辑资料中修改。', '删除通知设置，加入回收站、常见问题和关于。', '统计排除个人删除记录。'],
+      recycle: ['只有已结束或已解散旅行可个人删除。', '删除只影响当前用户。', '14 天内可恢复，过期后清理。'],
+      plan: ['每个行程节点都可打开详情，查看开放时间、建议时长、费用、替代安排和灵感攻略。', '未确定终版时不能人工编辑：发起人未反馈显示“反馈与调整”，提交后显示“查看全员反馈”。', '当前版本锁定为终版后，按钮才变为“编辑当前行程”；普通成员始终无编辑权限。'],
+      conflict: ['AI 生成途中无法自行取舍时暂停，不擅自替团队决定。', '只由发起人带到群聊协商，并用自然语言提交统一结论。', '结论进入生成上下文后继续产生本版行程。'],
+      feedback: ['发起人与普通成员使用相同反馈表。', '“可以接受”不出现意见输入框；只有“需要修改”时填写自然语言。', '发起人提交自己的反馈后，才解锁全员反馈详情。'],
+      feedbackSummary: ['仅发起人可见，且必须先完成自己的本版反馈。', '顶部展示已反馈、接受、需修改和未反馈人数，并保留每位成员的原始意见。', '发起人可进入 AI 修订，也可直接把当前版本锁定为终版。'],
+      revision: ['V1、V2 有修改意见时，可由发起人确认统一结论后生成下一版。', 'AI 最多生成三版，不允许自动生成 V4。', 'V3 仍有争议时，发起人先选定并锁定执行版本，再进入人工编辑。'],
+      manualEdit: ['只有已确定终版的行程才可编辑，且仅发起人有权限。', '可改日期、时间、时长、活动类型和说明，也可移动、替换、删除或新增节点。', '保存为“发起人调整版”，重新校验并通知全体成员；普通成员始终只读。'],
+      final: ['发起人可在反馈总览直接锁定当前版，不必继续生成下一版。', '锁定终版会停止本轮反馈与 AI 修订，但不会撤销发起人的持续编辑权。', '普通成员只读查看；发起人后续修改需要重新校验并通知成员。'],
+      future: ['这里是完整流程总览，详细交互已拆到前面的待开发页面。', '真实 AI、持久化、通知和并发状态同步仍需开发。', '这些页面不可作为已完成功能演示。']
+    };
+
+    function statusClass(label) {
+      return label === '已实现' ? 'done' : label === '部分实现' ? 'partial' : 'todo';
+    }
+
+    function topbar(title = '', blank = false) {
+      return `<div class="topbar ${blank ? 'blank' : ''}">${blank ? '' : `<span>${title}</span><span></span>`}</div>`;
+    }
+
+    function bottom(active) {
+      const items = [['home','⌂','首页'], ['travel','▣','旅行'], ['todo','☑','待办'], ['profile','♙','我的']];
+      return `<nav class="bottom">${items.map(([id,icon,label]) => `<button data-go="${id}" class="${active === id ? 'active' : ''}"><i>${icon}</i>${label}</button>`).join('')}</nav>`;
+    }
+
+    function people(count = 2) {
+      return `<div class="avatars"><span class="avatar photo">林</span>${count > 1 ? '<span class="avatar photo">周</span>' : ''}</div>`;
+    }
+
+    const nodeCatalog = {
+      chen: { name: '陈家祠', type: '全体行程', category: '历史文化', time: '09:30', opening: '09:00–17:30', duration: '约 90 分钟', cost: '¥10', alternative: '不参加的成员可在荔湾湖公园休息，11:20 在陈家祠南门重新集合。', inspire: '岭南建筑细节与拍照机位攻略', count: 12, icon: '🏛️' },
+      yongqing: { name: '永庆坊', type: '全体行程', category: '街区漫步 · 午餐', time: '11:30', opening: '全天开放', duration: '约 120 分钟', cost: '¥80', alternative: '不想逛街的成员可在粤剧艺术博物馆旁咖啡店休息，14:20 集合。', inspire: '西关老街美食与骑楼路线', count: 18, icon: '🏮' },
+      shamian: { name: '沙面岛', type: '弹性安排', category: '摄影打卡', time: '15:00', opening: '全天开放', duration: '60–100 分钟', cost: '免费', alternative: '可缩短 40 分钟；想休息的成员可留在沿江西路咖啡店，17:00 汇合，不影响晚餐。', inspire: '欧式建筑取景与黄昏拍照攻略', count: 18, icon: '📷' }
+    };
+
+    function nodeDetailSheet() {
+      if (!state.selectedNode) return '';
+      const node = nodeCatalog[state.selectedNode];
+      return `<div class="detail-overlay"><div class="detail-sheet">
+        <div class="sheet-grabber"></div>
+        <div class="row"><span class="tag">行程节点详情</span><button class="icon-btn" data-close-node style="background:#e9f1e8;color:#183e2b">×</button></div>
+        <div class="detail-cover"><span class="tag">${node.type} · 推荐度 94%</span></div>
+        <div class="row" style="margin-top:17px"><div><h2 style="margin:0 0 6px">${node.name}</h2><div class="meta">${node.category} · 详情与灵感</div></div><span class="status ${node.type === '弹性安排' ? 'partial' : 'done'}">${node.type}</span></div>
+        <div class="detail-stats"><div class="detail-stat"><b>${node.opening}</b><span class="meta">开放时间</span></div><div class="detail-stat"><b>${node.duration}</b><span class="meta">建议停留</span></div><div class="detail-stat"><b>${node.cost}</b><span class="meta">费用估算</span></div></div>
+        <div class="card soft"><h3>不参加也有安排</h3><p class="meta">${node.alternative}</p></div>
+        <div class="row"><h3>灵感攻略</h3><span style="color:#2faa67;font-size:12px">共 ${node.count} 篇</span></div>
+        <div class="inspiration"><div class="inspiration-thumb">${node.icon}</div><div><span class="tag">小红书灵感</span><h3 style="font-size:14px;margin:9px 0 5px">${node.inspire}</h3><p class="meta">展示相关图片、体验提示与来源链接。</p><button class="btn green" data-toast="原型：打开相关攻略" style="min-height:38px">查看相关攻略 ↗</button></div></div>
+        ${state.role === 'organizer' && state.locked ? '<button class="btn full" data-edit-from-detail style="margin-top:14px">编辑这个行程节点</button>' : state.role === 'organizer' ? '<div class="card soft"><b>规划尚未确定，暂不可编辑</b><p class="meta">请先通过反馈与修订确定终版；锁定后才开放人工编辑。</p></div>' : '<div class="card soft"><b>普通成员为只读模式</b><p class="meta">如需调整，请在本版反馈中告诉发起人。</p></div>'}
+      </div></div>`;
+    }
+
+    const renderers = {
+      onboarding() {
+        return `${topbar('完善旅行身份')}
+          <section class="screen">
+            <div class="page-kicker">WELCOME ABOARD</div>
+            <h2 class="page-title">先认识一下你</h2>
+            <p class="page-sub">资料用于识别小队成员。三项都完成后才能进入首页。</p>
+            <div class="card stack">
+              <div class="row" style="justify-content:center"><div class="avatar photo" style="width:78px;height:78px;font-size:24px">头像</div></div>
+              <button class="btn light full" data-toast="原型：调用微信头像选择能力">选择头像</button>
+              <label class="field-title">旅行昵称</label><input class="input" value="林同学" />
+              <label class="field-title">性别</label>
+              <div class="actions"><button class="btn green">女</button><button class="btn light">男</button></div>
+              <button class="btn full" data-go="home">完成，开始规划旅行</button>
+            </div>
+          </section>`;
+      },
+      home() {
+        return `${topbar('智游plan')}
+          <section class="screen">
+            <div class="card soft">
+              <span class="tag">一起商量，再一起出发</span>
+              <h2 style="font-size:29px;margin:14px 0 7px">创建或加入旅行</h2>
+              <p class="meta">先建立旅行小队，再由每位成员独立填写需求。</p>
+              <div class="actions"><button class="btn" data-toast="进入创建旅行页">＋ 创建旅行</button><button class="btn light" data-toast="进入邀请码加入页">加入小队</button></div>
+            </div>
+            <div class="row"><h3>下一项任务</h3><span class="status partial">待处理</span></div>
+            <div class="card"><b>完成广州周末行的旅行需求</b><p class="meta">提交后不能再次修改。</p><button class="btn green full" data-go="preference">去填写</button></div>
+            <div class="row"><h3>正在进行</h3><button class="danger" data-go="travel">查看全部</button></div>
+            <div class="card trip"><span class="status done">收集中</span><h3 style="margin-top:10px">广州周末行</h3><p class="meta">11 月 14 日 09:00 — 11 月 16 日 18:00</p></div>
+          </section>${bottom('home')}`;
+      },
+      travel() {
+        return `${topbar('', true)}
+          <section class="screen">
+            <div class="row"><div><div class="page-kicker">MY JOURNEYS</div><h2 class="page-title">我的旅行</h2></div><button class="icon-btn" data-toast="进入创建旅行页">＋</button></div>
+            <p class="page-sub">所有参与和发起的旅行都在这里</p>
+            <input class="input" placeholder="⌕  搜索旅行名称或城市" />
+            <div class="stats" style="margin-top:12px"><div class="stat"><b>2</b>全部</div><div class="stat"><b>1</b>进行中</div><div class="stat"><b>1</b>已结束</div></div>
+            <h3>正在进行 <small class="meta">1 场</small></h3>
+            <div class="card trip"><button class="danger corner" data-toast="仅发起人可解散整个队伍">解散</button><span class="status done">进行中</span><h3 style="margin-top:10px">广州周末行</h3><p class="meta">广州 · 佛山｜2 位成员</p><div class="row">${people(2)}<b style="color:#27834f">查看准备进度</b></div></div>
+            <h3>已结束 <small class="meta">1 场</small></h3>
+            <div class="card trip"><button class="trash corner" data-toast="只把当前用户记录移入回收站">▱</button><span class="status">已完成</span><h3 style="margin-top:10px">厦门毕业旅行</h3><p class="meta">已结束，可个人删除</p></div>
+          </section>${bottom('travel')}`;
+      },
+      room() {
+        const organizer = state.role === 'organizer';
+        return `${topbar('旅行小队')}
+          <section class="screen">
+            <div class="page-kicker">TRIP ROOM</div><h2 class="page-title">广州周末行</h2><p class="page-sub">3 天 · 广州、佛山</p>
+            <div class="card dark"><div class="meta">旅行邀请码</div><div style="font-size:31px;font-weight:850;letter-spacing:5px">A8K2QF</div><div class="actions"><button class="btn light" data-toast="已复制邀请码">复制邀请码</button><button class="btn green" data-toast="调用微信分享卡片">分享给朋友</button></div></div>
+            <div class="card"><div class="row"><h3>小队成员</h3><span class="status partial">2 / 6 人</span></div>
+              <div class="member"><span class="avatar photo">林</span><div><b>林同学 <span class="tag">发起人</span></b><div class="meta">需求已提交</div></div></div>
+              <div class="member"><span class="avatar photo">周</span><div><b>周同学</b><div class="meta">等待填写需求</div></div>${organizer ? '<button class="danger" data-toast="踢出后成员权限和该旅行需求立即移除">踢出</button>' : ''}</div>
+              ${organizer ? '<button class="btn full" data-toast="原型：打开自己的需求页">查看我的旅行需求</button>' : (state.submitted ? '<button class="btn disabled full">✓ 您的旅行需求已提交，请等候发起人进入下一阶段</button>' : '<button class="btn green full" data-go="preference">填写我的旅行需求</button>')}
+            </div>
+            ${organizer ? '<p class="meta">还有 1 位成员未提交，继续时会再次确认。</p><button class="btn full" data-go="conflict">让 AI 生成完整行程</button>' : ''}
+          </section>`;
+      },
+      preference() {
+        if (state.submitted) return `${topbar('我的旅行需求')}<section class="screen"><div class="page-kicker">MY TRAVEL NEEDS</div><h2 class="page-title">需求已经提交</h2><p class="page-sub">最终提交后不能二次修改。</p><div class="card soft"><h3>✓ 您的旅行需求已提交</h3><p class="meta">请等候发起人进入下一阶段。</p></div><button class="btn light full" data-go="room">返回旅行小队</button></section>`;
+        return `${topbar('我的旅行需求')}
+          <section class="screen">
+            <div class="row"><div><div class="page-kicker">MY TRAVEL NEEDS</div><h2 class="page-title" style="font-size:27px">告诉我们你真正需要什么</h2></div><button class="danger" data-toast="从当前设备本地文本模板粗略解析并填入">导入模板</button></div>
+            <p class="page-sub">其他成员只会看到你是否已提交。</p>
+            <div class="card"><h3>1　预算 <span class="required">*</span></h3><input class="input" value="¥ 1500" /></div>
+            <div class="card"><h3>2　选择旅行节奏 <span class="required">*</span></h3><div class="choice-grid"><div class="choice">轻松</div><div class="choice selected">适中</div><div class="choice">充实</div></div><p class="field-title">单次连续步行上限</p><div class="input">60 分钟</div></div>
+            <div class="card"><h3>3　兴趣与地点偏好</h3><textarea class="input">自然风景、美食；必去陈家祠；避开大型购物中心。</textarea></div>
+            <div class="card"><h3>4　饮食习惯</h3><textarea class="input" placeholder="用自然语言描述饮食习惯"></textarea></div>
+            <div class="card"><h3>5　补充说明</h3><textarea class="input" placeholder="其他希望规划时考虑的信息"></textarea></div>
+            <div class="actions"><button class="btn light" data-toast="草稿已保存，可继续修改">保存草稿</button><button class="btn" id="submitPreference">确认并提交</button></div>
+          </section>`;
+      },
+      todo() {
+        const copy = state.todoTab === 'pending'
+          ? '<div class="card"><span class="status partial">需要你处理</span><h3 style="margin-top:10px">填写广州周末行需求</h3><button class="btn green full" data-go="preference">去填写</button></div><div class="card"><span class="status partial">发起人任务</span><h3 style="margin-top:10px">审批周同学再次加入</h3><button class="btn full" data-go="room">去审批</button></div>'
+          : state.todoTab === 'waiting'
+          ? '<div class="card"><span class="status">等待队友</span><h3 style="margin-top:10px">还有 1 人未提交需求</h3><p class="meta">系统每 5 秒刷新页面数据。</p></div>'
+          : '<div class="card"><span class="status done">已完成</span><h3 style="margin-top:10px">厦门毕业旅行需求已提交</h3></div>';
+        return `${topbar('', true)}<section class="screen"><div class="page-kicker">TO-DO</div><h2 class="page-title">待办事项</h2><p class="page-sub">只显示与你有关的动作和等待状态</p><div class="tabs"><button data-tab="pending" class="${state.todoTab==='pending'?'active':''}">待处理</button><button data-tab="waiting" class="${state.todoTab==='waiting'?'active':''}">等待中</button><button data-tab="done" class="${state.todoTab==='done'?'active':''}">已完成</button></div>${copy}</section>${bottom('todo')}`;
+      },
+      profile() {
+        return `${topbar('我的')}<section class="screen"><div class="card dark" style="text-align:center"><div class="avatar photo" style="width:76px;height:76px;margin:auto;font-size:22px">林</div><h2 style="margin:10px 0 3px">林同学</h2><div class="meta">女</div><button class="btn green full" data-toast="头像、昵称、性别统一在此修改">编辑个人资料</button><div class="stats" style="margin-top:14px"><div><b>4</b><div class="meta">参与旅行</div></div><div><b>2</b><div class="meta">发起旅行</div></div><div><b>1</b><div class="meta">已完成</div></div></div></div>
+          <div class="card stack"><button class="btn light full" data-toast="多行文本，仅保存在当前设备">默认旅行偏好</button><button class="btn light full" data-go="recycle">回收站</button><button class="btn light full" data-toast="查看静态常见问题">常见问题</button><button class="btn light full" data-toast="查看产品介绍和功能边界">关于智游plan</button></div></section>${bottom('profile')}`;
+      },
+      recycle() {
+        return `${topbar('回收站')}<section class="screen"><h2 class="page-title">最近删除</h2><p class="page-sub">仅影响当前用户，14 天内可以恢复。</p><div class="card"><div class="row"><div><h3>厦门毕业旅行</h3><p class="meta">剩余 12 天后清理</p></div><button class="btn green" data-toast="已恢复到旅行列表">恢复</button></div></div><div class="empty"><b>过期记录会在查询回收站时清理</b><p class="meta">其他成员的旅行记录不受影响。</p></div></section>`;
+      },
+      plan() {
+        const organizerReady = state.organizerFeedbackSubmitted;
+        const action = state.role === 'organizer'
+          ? state.locked
+            ? '<button class="btn full" data-go="manualEdit">编辑当前行程</button>'
+            : `<button class="btn full" data-go="${organizerReady ? 'feedbackSummary' : 'feedback'}">${organizerReady ? '查看全员反馈' : '反馈与调整'}</button>`
+          : '<button class="btn full" data-go="feedback">反馈与调整</button>';
+        return `${topbar('AI 完整行程')}<section class="screen">
+          <div class="card soft">
+            <span class="tag">第 ${state.version} / 3 次 AI 成稿</span>
+            <h2 style="font-size:27px;margin:14px 0 7px">城市人文 · 松弛美食线</h2>
+            <p class="meta">减少折返，通过可选节点兼顾摄影、博物馆与休息需求。</p>
+            <div class="metric-grid"><div class="metric"><b>92%</b><small>偏好覆盖</small></div><div class="metric"><b>¥1,280</b><small>人均估算</small></div><div class="metric"><b>适中</b><small>旅行节奏</small></div></div>
+            <div class="validation"><b style="color:#288253">✓ 硬约束已通过</b><div class="meta">预算、时间、开放时间、跨城路线</div></div>
+          </div>
+          <div class="version-strip"><div class="version active">V1 当前</div><div class="version">V2 待生成</div><div class="version">V3 上限</div></div>
+          <div class="tabs"><button class="active">Day 1</button><button>Day 2</button><button>Day 3</button></div>
+          <div class="row" style="margin-top:14px"><div><div class="page-kicker">DAY 1 · 广州</div><h3 style="margin:0">西关人文漫步</h3></div><span style="font-size:28px">🏮</span></div>
+          <button class="plan-node" data-node="chen"><span class="node-arrow">›</span><span class="time">09:30</span><span class="tag" style="float:right">全体行程</span><h3>陈家祠</h3><p class="meta">历史文化 · 90 分钟 · 点击查看详情</p></button>
+          <button class="plan-node" data-node="yongqing"><span class="node-arrow">›</span><span class="time">11:30</span><span class="tag" style="float:right">全体行程</span><h3>永庆坊</h3><p class="meta">街区漫步 · 午餐 · 点击查看详情</p></button>
+          <button class="plan-node" data-node="shamian"><span class="node-arrow">›</span><span class="time">15:00</span><span class="status partial" style="float:right">弹性安排</span><h3>沙面岛</h3><p class="meta">摄影打卡 · 60–100 分钟 · 点击查看详情</p><div class="callout">弹性安排：可缩短 40 分钟，不影响晚餐。</div></button>
+          <div class="truth" style="margin:14px 0"><b>当前实现边界：</b>以上仍是固定 Mock；真实 AI、POI 数据与版本持久化尚未开发。</div>
+          ${action}
+        </section>${nodeDetailSheet()}`;
+      },
+      conflict() {
+        const organizer = state.role === 'organizer';
+        return `${topbar('AI 生成问询')}<section class="screen">
+          <div class="page-kicker">GENERATION PAUSED</div><h2 class="page-title">有一处需要团队决定</h2>
+          <p class="page-sub">AI 不会替成员取舍，收到统一结论后再继续生成 V1。</p>
+          <div class="card"><span class="status partial">冲突 1 / 1</span><h3 style="margin-top:12px">夜游安排与离队时间冲突</h3><p class="meta">3 位成员希望参加珠江夜游；周同学最晚 20:30 必须回到酒店。完整夜游预计 21:10 结束。</p><div class="callout"><b>AI 建议讨论：</b>改为短线夜游、让周同学提前离队，或取消本节点。</div></div>
+          ${organizer ? `<div class="card"><h3>填写群聊统一结论</h3><p class="meta">请先在微信群讨论，再由发起人用自然语言记录最终决定。</p><textarea class="input" placeholder="例如：保留短线夜游，20:10 结束，全员一起回酒店。"></textarea><button class="btn full" style="margin-top:12px" data-go="plan">提交结论并继续生成 V1</button></div>` : `<div class="card soft"><h3>等待发起人处理</h3><p class="meta">发起人会组织群聊讨论并向 AI 提交统一结论，你无需单独回复 AI。</p></div>`}
+        </section>`;
+      },
+      feedback() {
+        const feedbackDone = state.role === 'organizer' ? state.organizerFeedbackSubmitted : state.memberFeedbackSubmitted;
+        if (feedbackDone) return `${topbar('行程反馈')}<section class="screen"><div class="page-kicker">V${state.version} FEEDBACK</div><h2 class="page-title">反馈已经提交</h2><p class="page-sub">本版反馈提交后不能重复修改。</p><div class="card soft"><h3>✓ 已记录你的本版反馈</h3><p class="meta">${state.feedbackChoice === 'accept' ? '你选择了“可以接受”。' : '你的自然语言修改意见已一并提交。'} ${state.role === 'organizer' ? '现在可以查看全员反馈。' : '请等待发起人汇总处理。'}</p></div><button class="btn full" data-go="${state.role === 'organizer' ? 'feedbackSummary' : 'plan'}">${state.role === 'organizer' ? '查看全员反馈' : '返回完整行程'}</button></section>`;
+        const detail = state.feedbackChoice === 'revise'
+          ? `<div class="feedback-form"><div class="row"><h3>我的具体想法</h3><span class="tag">自然语言</span></div><p class="meta">说明哪里需要调整、为什么，以及你能接受的替代方案。</p><textarea class="input" id="feedbackText" placeholder="例如：第二天下午有点赶，希望博物馆改成可选，想休息的人可以不去。"></textarea></div>`
+          : '';
+        return `${topbar('行程反馈')}<section class="screen">
+          <div class="page-kicker">V${state.version} FEEDBACK · ${state.role === 'organizer' ? '发起人' : '成员'}</div><h2 class="page-title">你能接受这一版吗？</h2><p class="page-sub">所有人都先独立反馈；发起人提交后才能查看其他人的意见。</p>
+          <div class="stack">
+            <button class="feedback-option ${state.feedbackChoice === 'accept' ? 'selected' : ''}" data-feedback="accept"><span class="radio"></span><span><b>可以接受</b><p class="meta">当前版本无需修改，不需要填写意见。</p></span></button>
+            <button class="feedback-option ${state.feedbackChoice === 'revise' ? 'selected' : ''}" data-feedback="revise"><span class="radio"></span><span><b>需要修改</b><p class="meta">用自然语言说明希望调整的内容。</p></span></button>
+          </div>
+          ${detail}
+          <button class="btn green full" id="submitFeedback" style="margin-top:14px">${state.feedbackChoice === 'accept' ? '提交：可以接受' : '提交修改意见'}</button>
+          <div class="card"><div class="row"><h3>本版反馈进度</h3><span class="tag">4 / 5 已反馈</span></div><div class="progress"><i style="width:80%"></i></div><p class="meta">每一版都需要全体成员分别确认。</p></div>
+        </section>`;
+      },
+      feedbackSummary() {
+        if (state.role !== 'organizer') return `${topbar('全员反馈')}<section class="screen"><div class="empty"><b>仅发起人可查看全员反馈详情</b><p class="meta">普通成员只能查看自己的反馈及全队完成进度。</p><button class="btn light full" data-go="feedback" style="margin-top:12px">查看我的反馈</button></div></section>`;
+        if (!state.organizerFeedbackSubmitted) return `${topbar('全员反馈')}<section class="screen"><div class="page-kicker">ORGANIZER GATE</div><h2 class="page-title">请先提交你的反馈</h2><p class="page-sub">为了避免先看到成员意见后改变自己的判断，发起人也要先独立反馈。</p><div class="card soft"><h3>尚未解锁全员反馈</h3><p class="meta">提交后，完整行程页的按钮会从“反馈与调整”变为“查看全员反馈”。</p><button class="btn full" data-go="feedback">先填写我的反馈</button></div></section>`;
+        return `${topbar('全员反馈')}<section class="screen">
+          <div class="page-kicker">ORGANIZER VIEW · V${state.version}</div><h2 class="page-title">本版反馈总览</h2><p class="page-sub">先看完成情况，再处理需要修改的意见。</p>
+          <div class="card soft"><div class="metric-grid"><div class="metric"><b>5 / 5</b><small>已反馈</small></div><div class="metric"><b>3</b><small>可以接受</small></div><div class="metric"><b>2</b><small>需要修改</small></div></div><div class="progress" style="margin-top:12px"><i style="width:100%"></i></div></div>
+          <div class="card"><div class="row"><h3>成员逐条反馈</h3><span class="tag">已收齐</span></div>
+            <div class="feedback-person"><span class="avatar photo">林</span><div><b>林同学</b><div class="meta">可以接受 · 18:42</div></div><span class="status done">接受</span></div>
+            <div class="feedback-person"><span class="avatar photo">周</span><div><b>周同学</b><div class="meta">需要修改 · 18:47</div><div class="quote">第二天下午有点赶，希望博物馆改成可选，想休息的人可以不去。</div></div><span class="status partial">修改</span></div>
+            <div class="feedback-person"><span class="avatar photo">陈</span><div><b>陈同学</b><div class="meta">需要修改 · 18:51</div><div class="quote">希望保留夜游，但结束时间不要晚于 20:30，可以换成短线。</div></div><span class="status partial">修改</span></div>
+            <div class="feedback-person"><span class="avatar photo">许</span><div><b>许同学</b><div class="meta">可以接受 · 18:55</div></div><span class="status done">接受</span></div>
+            <div class="feedback-person"><span class="avatar photo">赵</span><div><b>赵同学</b><div class="meta">可以接受 · 19:02</div></div><span class="status done">接受</span></div>
+          </div>
+          <div class="card"><div class="row"><h3>整理团队统一结论</h3><span class="tag">发起人填写</span></div><p class="meta">系统可先归纳相似意见；发起人必须结合群聊讨论核对，并用自然语言提交最终共识。</p><textarea class="input">Day 2 博物馆改为可选，提供附近休息点；夜游改为 20:10 结束的短线，全员一起返回酒店。</textarea><button class="btn full" data-go="revision" style="margin-top:12px">检查结论并进入修订</button></div>
+          <div class="card dark"><h3>直接采用当前版本</h3><p class="meta">如果发起人认为当前版已可执行，可以停止后续 AI 修订，直接锁定为终版。成员反馈仍会保留；锁定后发起人在旅行过程中仍可人工编辑。</p><button class="btn green full" id="lockCurrentVersion">直接锁定当前 V${state.version} 为终版</button></div>
+        </section>`;
+      },
+      revision() {
+        return `${topbar('修订与版本')}<section class="screen">
+          <div class="page-kicker">VERSION CONTROL</div><h2 class="page-title">从反馈生成下一版</h2><p class="page-sub">只有发起人可启动修订；普通成员等待新版并重新反馈。</p>
+          <div class="version-strip"><div class="version active">V1 已反馈</div><div class="version">V2 下一版</div><div class="version">V3 上限</div></div>
+          <div class="card"><h3>V2 将采用的统一结论</h3><div class="flow-step"><span>1</span><div><b>降低 Day 2 行程强度</b><div class="meta">博物馆改为可选，补充替代休息点及重新集合时间。</div></div></div><div class="flow-step"><span>2</span><div><b>缩短夜游并统一返程</b><div class="meta">调整为 20:10 结束的短线，不突破成员离队限制。</div></div></div></div>
+          <div class="callout"><b>生成规则：</b>V1、V2 有修改意见时可生成下一版；V3 之后 AI 停止成稿，不生成 V4。</div>
+          ${state.role === 'organizer' ? '<button class="btn full" id="generateRevision" style="margin-top:14px">确认结论并生成 V2</button><button class="btn light full" data-go="feedbackSummary" style="margin-top:9px">返回核对成员反馈</button>' : '<div class="card soft"><h3>等待发起人生成 V2</h3><p class="meta">新版生成后，你会收到新的反馈待办。</p></div>'}
+          <div class="card"><h3>如果 V3 仍有争议</h3><p class="meta">AI 结束生成，由发起人结合群聊结论选定并锁定执行版本；规划确定后再开放人工编辑，修改结果重新校验并通知成员。</p></div>
+        </section>`;
+      },
+      manualEdit() {
+        if (state.role !== 'organizer') return `${topbar('编辑行程')}<section class="screen"><div class="empty"><b>普通成员无法编辑行程</b><p class="meta">你可以查看节点详情，并通过“反馈与调整”向发起人提出建议。</p><button class="btn light full" data-go="plan" style="margin-top:12px">返回完整行程</button></div></section>`;
+        if (!state.locked) return `${topbar('编辑行程')}<section class="screen"><div class="empty"><b>规划尚未结束，暂不可编辑</b><p class="meta">请先完成反馈与修订，并把选定版本锁定为终版。确定后，“查看全员反馈”会变为“编辑当前行程”。</p><button class="btn full" data-go="feedbackSummary" style="margin-top:12px">查看全员反馈</button><button class="btn light full" data-go="plan" style="margin-top:9px">返回完整行程</button></div></section>`;
+        const node = nodeCatalog[state.editingNode];
+        return `${topbar('发起人人工编辑')}<section class="screen">
+          <div class="page-kicker">ORGANIZER EDITOR</div><h2 class="page-title">编辑已锁定的终版</h2><p class="page-sub">规划确定后，发起人在旅行过程中仍可编辑；每次保存都要重新校验并通知成员。</p>
+          <div class="callout"><b>终版调整规则：</b>保存后形成“发起人调整版”，终版保持锁定状态并记录修改历史。</div>
+          <div class="card"><div class="row"><h3>选择要编辑的节点</h3><button class="danger" data-toast="原型：在所选日期末尾新增节点">＋ 新增</button></div><div class="stack">
+            <button class="editor-node ${state.editingNode === 'chen' ? 'active' : ''}" data-edit-node="chen"><b>09:30　陈家祠</b><div class="meta">历史文化 · 90 分钟</div></button>
+            <button class="editor-node ${state.editingNode === 'yongqing' ? 'active' : ''}" data-edit-node="yongqing"><b>11:30　永庆坊</b><div class="meta">街区漫步 · 午餐</div></button>
+            <button class="editor-node ${state.editingNode === 'shamian' ? 'active' : ''}" data-edit-node="shamian"><b>15:00　沙面岛</b><div class="meta">摄影打卡 · 弹性安排</div></button>
+          </div></div>
+          <div class="card"><div class="row"><h3>编辑 ${node.name}</h3><span class="tag">${node.type}</span></div>
+            <label class="field-title">日期与开始时间</label><div class="actions"><button class="btn light">Day 1</button><input class="input" value="${node.time}" /></div>
+            <label class="field-title">建议停留时长</label><input class="input" value="${node.duration}" />
+            <label class="field-title">活动类型</label><div class="actions"><button class="btn ${node.type === '全体行程' ? 'green' : 'light'}">全体行程</button><button class="btn ${node.type === '弹性安排' ? 'green' : 'light'}">弹性安排</button></div>
+            <label class="field-title">节点说明与替代安排</label><textarea class="input">${node.alternative}</textarea>
+            <div class="editor-actions" style="margin-top:12px"><button class="editor-action" data-toast="原型：选择新的日期与排序">移动节点</button><button class="editor-action" data-toast="原型：保留约束并搜索替代地点">替换地点</button><button class="editor-action" data-toast="原型：调整成员集合点">修改集合</button><button class="editor-action" data-toast="原型：删除前再次确认影响">删除节点</button></div>
+          </div>
+          <div class="card soft"><h3>保存前自动校验</h3><p class="meta">重新检查时间重叠、营业时间、预算、跨城路线和集合安排；发现问题时阻止发布并指出具体节点。</p></div>
+          <button class="btn full" id="saveManualEdit">保存修改并重新校验</button><button class="btn light full" data-go="${state.locked ? 'final' : 'plan'}" style="margin-top:9px">取消编辑</button>
+        </section>`;
+      },
+      final() {
+        return `${topbar('最终确认')}<section class="screen">
+          <div class="page-kicker">FINAL ITINERARY</div><h2 class="page-title">${state.locked ? '当前版本已经锁定' : '锁定团队最终行程'}</h2><p class="page-sub">${state.locked ? '成员进入只读模式；发起人仍可在旅行过程中调整并发布更新。' : '发起人可以确认当前版本，停止后续反馈与 AI 修订。'}</p>
+          <div class="card soft"><span class="status done">${state.locked ? '发起人已锁定' : '等待最终确认'}</span><h3 style="margin-top:12px">广州周末行 · V${state.version}</h3><p class="meta">${state.locked ? '当前版作为终版执行，成员原始反馈和历史版本均保留。' : '预算、时间、营业时间与跨城路线校验通过。'}</p><div class="version-strip"><div class="version ${state.version === 1 ? 'active' : ''}">V1 ${state.version === 1 ? '终版' : '已归档'}</div><div class="version ${state.version === 2 ? 'active' : ''}">V2 ${state.version === 2 ? '终版' : '未使用'}</div><div class="version">V3 未使用</div></div></div>
+          <div class="card"><h3>锁定后的权限</h3><div class="flow-step"><span>✓</span><div><b>普通成员只读</b><div class="meta">停止本轮反馈，成员可以查看节点详情和最终行程。</div></div></div><div class="flow-step"><span>✓</span><div><b>发起人持续可编辑</b><div class="meta">终版确定后及旅行过程中均可调整节点；保存后生成“发起人调整版”。</div></div></div><div class="flow-step"><span>✓</span><div><b>修改留痕并通知</b><div class="meta">每次人工修改重新校验，保留历史并同步通知全体成员。</div></div></div></div>
+          ${state.role === 'organizer' ? (state.locked ? '<button class="btn full" data-go="manualEdit">继续编辑最终行程</button><button class="btn light full" data-go="plan" style="margin-top:9px">查看完整行程</button>' : '<button class="btn green full" id="lockCurrentVersion">确认并锁定当前版本</button>') : '<div class="card soft"><h3>普通成员为只读模式</h3><p class="meta">发起人后续发布调整时，你会收到版本更新通知。</p></div>'}
+        </section>`;
+      },
+      future() {
+        return `${topbar('后续规划闭环')}<section class="screen"><div class="page-kicker">NOT IMPLEMENTED</div><h2 class="page-title">AI 规划完整流程</h2><p class="page-sub">以下是已经确定的产品流程设计，仍需后续开发。</p><div class="card"><div class="flow-step"><span>1</span><div><b>综合全员需求</b><div class="meta">生成途中遇到无法自动取舍的冲突，暂停并向发起人问询。</div></div></div><div class="flow-step"><span>2</span><div><b>生成 V1，逐人反馈</b><div class="meta">成员选择可以接受或需要修改；只有需要修改时填写自然语言意见。</div></div></div><div class="flow-step"><span>3</span><div><b>发起人查看并汇总</b><div class="meta">收齐全员反馈，在群聊讨论后提交统一结论。</div></div></div><div class="flow-step"><span>4</span><div><b>生成 V2 / V3</b><div class="meta">每一版重新征集反馈，AI 最多成稿三次。</div></div></div><div class="flow-step"><span>5</span><div><b>锁定终版后开放编辑</b><div class="meta">先确定执行版本；只有规划结束后，发起人才可人工编辑并发布调整。</div></div></div></div><div class="actions"><button class="btn light" data-go="conflict">看冲突问询</button><button class="btn" data-go="feedback">看成员反馈</button></div><button class="btn green full" data-go="feedbackSummary" style="margin-top:10px">看发起人反馈总览</button><div class="truth" style="margin-top:14px"><b>交接提醒：</b>这些页面均为产品目标原型，不代表已有接口、数据库或真实 AI 能力。</div></section>`;
+      }
+    };
+
+    function renderNav() {
+      document.querySelector('#screenNav').innerHTML = screens.map(([id, label, status]) => `<button data-go="${id}" class="${state.screen === id ? 'active' : ''}">${label}<span>${status}</span></button>`).join('');
+      document.querySelectorAll('#roleSwitch button').forEach(button => button.classList.toggle('active', button.dataset.role === state.role));
+    }
+
+    function renderNotes() {
+      const item = screens.find(([id]) => id === state.screen);
+      document.querySelector('#noteTitle').textContent = item[1];
+      document.querySelector('#noteIntro').innerHTML = `<span class="status ${statusClass(item[2])}">${item[2]}</span>`;
+      document.querySelector('#notes').innerHTML = notes[state.screen].map((text, index) => `<div class="note-card"><strong>${index + 1}. 交接事实</strong><p>${text}</p></div>`).join('');
+    }
+
+    function render() {
+      renderNav();
+      renderNotes();
+      document.querySelector('#phone').innerHTML = renderers[state.screen]();
+      bind();
+    }
+
+    function toast(message) {
+      const el = document.querySelector('#toast');
+      el.textContent = message;
+      el.classList.add('show');
+      window.clearTimeout(toast.timer);
+      toast.timer = window.setTimeout(() => el.classList.remove('show'), 1800);
+    }
+
+    function bind() {
+      document.querySelectorAll('[data-go]').forEach(button => button.onclick = () => { state.screen = button.dataset.go; render(); });
+      document.querySelectorAll('[data-toast]').forEach(button => button.onclick = () => toast(button.dataset.toast));
+      document.querySelectorAll('[data-tab]').forEach(button => button.onclick = () => { state.todoTab = button.dataset.tab; render(); });
+      document.querySelectorAll('[data-feedback]').forEach(button => button.onclick = () => { state.feedbackChoice = button.dataset.feedback; render(); });
+      document.querySelectorAll('[data-node]').forEach(button => button.onclick = () => { state.selectedNode = button.dataset.node; render(); });
+      document.querySelectorAll('[data-close-node]').forEach(button => button.onclick = () => { state.selectedNode = null; render(); });
+      document.querySelectorAll('[data-edit-node]').forEach(button => button.onclick = () => { state.editingNode = button.dataset.editNode; render(); });
+      const editFromDetail = document.querySelector('[data-edit-from-detail]');
+      if (editFromDetail) editFromDetail.onclick = () => {
+        state.editingNode = state.selectedNode;
+        state.selectedNode = null;
+        state.screen = 'manualEdit';
+        render();
+      };
+      const submit = document.querySelector('#submitPreference');
+      if (submit) submit.onclick = () => { state.submitted = true; render(); toast('已最终提交，不能再次修改'); };
+      const submitFeedback = document.querySelector('#submitFeedback');
+      if (submitFeedback) submitFeedback.onclick = () => {
+        const text = document.querySelector('#feedbackText');
+        if (state.feedbackChoice === 'revise' && !text.value.trim()) return toast('请先填写需要修改的内容');
+        if (state.role === 'organizer') state.organizerFeedbackSubmitted = true;
+        else state.memberFeedbackSubmitted = true;
+        render();
+        toast(state.role === 'organizer' ? '你的反馈已提交，已解锁全员反馈' : '本版反馈已提交给发起人');
+      };
+      const generateRevision = document.querySelector('#generateRevision');
+      if (generateRevision) generateRevision.onclick = () => {
+        state.version = 2;
+        state.feedbackChoice = 'accept';
+        state.organizerFeedbackSubmitted = false;
+        state.memberFeedbackSubmitted = false;
+        state.screen = 'plan';
+        render();
+        toast('V2 已生成，请全体成员重新反馈');
+      };
+      const lockCurrentVersion = document.querySelector('#lockCurrentVersion');
+      if (lockCurrentVersion) lockCurrentVersion.onclick = () => {
+        state.locked = true;
+        state.screen = 'final';
+        render();
+        toast(`V${state.version} 已锁定为终版，发起人仍可继续编辑`);
+      };
+      const saveManualEdit = document.querySelector('#saveManualEdit');
+      if (saveManualEdit) saveManualEdit.onclick = () => {
+        state.manualSaved = true;
+        state.screen = state.locked ? 'final' : 'plan';
+        render();
+        toast(state.locked ? '发起人调整版已保存、校验并通知成员' : '人工修改已保存并通过校验');
+      };
+    }
+
+    document.querySelector('#roleSwitch').onclick = event => {
+      const role = event.target.dataset.role;
+      if (!role) return;
+      state.role = role;
+      state.screen = 'room';
+      render();
+    };
+
+    render();
+  </script>
+</body>
+</html>

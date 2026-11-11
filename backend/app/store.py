@@ -23,11 +23,10 @@ PLANS: Dict[str, List[Plan]] = {}
 
 def generate_demo_plans(trip_id: str) -> List[Plan]:
     payload = _load_json("plans.json")
-    plans = [Plan.model_validate(item) for item in payload["plans"]]
-    if len(plans) > 1 and not plans[1].days:
-        plans[1] = plans[1].model_copy(update={"days": plans[0].days})
+    plans = [Plan.model_validate(item) for item in payload["plans"] if item.get("days")]
+    plans = [plans[0].model_copy(update={"name": "AI 协调行程"})]
     PLANS[trip_id] = plans
     trip = TRIPS[trip_id]
-    TRIPS[trip_id] = trip.model_copy(update={"status": "voting", "current_version": 1})
+    TRIPS[trip_id] = trip.model_copy(update={"status": "reviewing", "current_version": 1})
     return plans
 

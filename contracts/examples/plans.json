@@ -54,18 +54,6 @@
           ]
         }
       ]
-    },
-    {
-      "id": "plan-b",
-      "trip_id": "demo-trip",
-      "version": 1,
-      "name": "丰富探索",
-      "score": 84,
-      "estimated_cost_per_member": 1480,
-      "pace": "packed",
-      "summary": "增加热门景点，适合希望看得更多的成员。",
-      "warnings": ["部分日期行程偏紧凑。"],
-      "days": []
     }
   ]
 }

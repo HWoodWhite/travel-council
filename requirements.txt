@@ -1,0 +1,6 @@
+# Python dependencies for the FastAPI backend and its test suite.
+# Keep the concrete package list in backend/requirements.txt so the backend can
+# still be installed independently. From the repository root, run:
+#   python -m pip install -r requirements.txt
+
+-r backend/requirements.txt

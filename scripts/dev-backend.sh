@@ -10,5 +10,10 @@ if [ ! -d .venv ]; then
 fi
 
 source .venv/bin/activate
+if [ -f .env ]; then
+  set -a
+  source .env
+  set +a
+fi
 exec uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 

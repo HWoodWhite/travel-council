@@ -5,18 +5,70 @@
 			"style": {"navigationStyle": "custom"}
 		},
 		{
+			"path": "pages/create/create",
+			"style": {"navigationBarTitleText": "创建旅行", "navigationBarBackgroundColor": "#eef8e9"}
+		},
+		{
+			"path": "pages/join/join",
+			"style": {"navigationBarTitleText": "加入旅行", "navigationBarBackgroundColor": "#eef8e9"}
+		},
+		{
+			"path": "pages/onboarding/onboarding",
+			"style": {"navigationStyle": "custom"}
+		},
+		{
+			"path": "pages/preference/preference",
+			"style": {"navigationBarTitleText": "我的旅行需求", "navigationBarBackgroundColor": "#eef8e9"}
+		},
+		{
+			"path": "pages/travel/travel",
+			"style": {"navigationStyle": "custom"}
+		},
+		{
+			"path": "pages/todo/todo",
+			"style": {"navigationStyle": "custom"}
+		},
+		{
+			"path": "pages/profile/profile",
+			"style": {"navigationStyle": "custom"}
+		},
+		{
 			"path": "pages/room/room",
-			"style": {"navigationBarTitleText": "旅行小队", "navigationBarBackgroundColor": "#f4faef"}
+			"style": {"navigationBarTitleText": "旅行小队", "navigationBarBackgroundColor": "#f4faef", "enablePullDownRefresh": true, "backgroundTextStyle": "dark"}
 		},
 		{
 			"path": "pages/plan/plan",
-			"style": {"navigationBarTitleText": "候选行程", "navigationBarBackgroundColor": "#f4faef"}
+			"style": {"navigationBarTitleText": "完整行程", "navigationBarBackgroundColor": "#f4faef"}
+		},
+		{
+			"path": "pages/recycle/recycle",
+			"style": {"navigationBarTitleText": "回收站", "navigationBarBackgroundColor": "#f4faef"}
+		},
+		{
+			"path": "pages/faq/faq",
+			"style": {"navigationBarTitleText": "常见问题", "navigationBarBackgroundColor": "#f4faef"}
+		},
+		{
+			"path": "pages/about/about",
+			"style": {"navigationBarTitleText": "关于智游plan", "navigationBarBackgroundColor": "#f4faef"}
 		}
 	],
 	"globalStyle": {
 		"navigationBarTextStyle": "black",
-		"navigationBarTitleText": "旅伴议事厅",
+		"navigationBarTitleText": "智游plan",
 		"navigationBarBackgroundColor": "#f4faef",
 		"backgroundColor": "#f4faef"
+	},
+	"tabBar": {
+		"color": "#9aa89f",
+		"selectedColor": "#3fa866",
+		"backgroundColor": "#ffffff",
+		"borderStyle": "white",
+		"list": [
+			{"pagePath": "pages/index/index", "text": "首页", "iconPath": "static/tabbar/home.png", "selectedIconPath": "static/tabbar/home-active.png"},
+			{"pagePath": "pages/travel/travel", "text": "旅行", "iconPath": "static/tabbar/travel.png", "selectedIconPath": "static/tabbar/travel-active.png"},
+			{"pagePath": "pages/todo/todo", "text": "待办", "iconPath": "static/tabbar/todo.png", "selectedIconPath": "static/tabbar/todo-active.png"},
+			{"pagePath": "pages/profile/profile", "text": "我的", "iconPath": "static/tabbar/profile.png", "selectedIconPath": "static/tabbar/profile-active.png"}
+		]
 	}
 }
