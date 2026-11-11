@@ -254,12 +254,3 @@ VITE_API_BASE_URL=http://电脑局域网IP:8000
 - Mock 模板：`contracts/examples/`
 
 `backend/app/store.py`、`backend/app/repositories/mock_repository.py` 是旧分支残留，不属于当前 Router/Service 运行链路；不要在其中实现新功能。`miniapp/src/services/api.ts` 和 `backend/app/models.py` 只是兼容入口。
-
-## 13. 协作约束
-
-1. 不把 PRD/原型中的目标功能描述成已完成。
-2. API 字段变化先同步 `docs/API.md` 与 `docs/DATA_DICTIONARY.md`。
-3. 数据库或持久化边界变化同步 `docs/ARCHITECTURE.md`。
-4. 不提交密钥、真实 AppSecret、个人 token 或 `.env`。
-5. 合并前运行 `./scripts/check.sh`。
-6. 详细分支与提交规则见 [docs/GIT_WORKFLOW.md](docs/GIT_WORKFLOW.md)。
