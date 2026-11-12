@@ -65,6 +65,37 @@ def test_bad_route_rolls_back_prior_poi_update(repo):
     assert catalog.get_poi(changed.id).name == data.pois[0].name
 
 
+def test_province_aliases_unify_official_and_map_filters(repo):
+    data = sample()
+    official = data.pois[0].model_copy(update={"province": "广东", "id": "mct:sample"})
+    mapped = data.pois[0].model_copy(update={"province": "广东省", "id": "amap:sample"})
+    catalog = CatalogRepository(repo)
+    catalog.import_catalog(CatalogImport(pois=[official, mapped]))
+    assert len(catalog.list_pois(province="广东")) == 2
+    assert catalog.list_pois(province="广东省") == catalog.list_pois(province="广东")
+    assert catalog.coverage()["provinces"] == {"广东": 2}
+
+
+def test_upgrade_normalizes_existing_map_province_without_changing_identity(repo):
+    data = sample().pois[0].model_dump(mode="json")
+    data.update(id="amap:old", province="广东省", longitude=113.3, latitude=23.1, coordinate_system="GCJ-02")
+    with repo.connection:
+        repo.connection.execute("INSERT INTO catalog_pois (id, city, payload, updated_at, province, category) VALUES (?, ?, ?, ?, ?, ?)",
+                                (data["id"], data["city"], json.dumps(data), "2026-11-12", "广东省", data["category"]))
+        repo.connection.execute("DELETE FROM schema_migrations WHERE version=4")
+    path = repo.connection.execute("PRAGMA database_list").fetchone()[2]
+    upgraded = SQLiteRepository(path)
+    try:
+        catalog = CatalogRepository(upgraded)
+        places = catalog.list_pois(province="广东")
+        assert len(places) == 1 and places[0].id == "amap:old" and places[0].longitude == 113.3
+        assert catalog.coverage()["provinces"] == {"广东": 1}
+        stored = json.loads(upgraded.connection.execute("SELECT payload FROM catalog_pois").fetchone()[0])
+        assert stored == {**data, "province": "广东"}
+    finally:
+        upgraded.connection.close()
+
+
 @pytest.mark.parametrize("update", [{"duration_minutes": -1}, {"cost_cny": float("nan")},
                                   {"walking_minutes": 9}, {"quality": "verified", "duration_minutes": None}])
 def test_invalid_routes_rejected(update):

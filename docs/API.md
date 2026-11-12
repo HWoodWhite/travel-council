@@ -4,6 +4,8 @@
 
 以下接口要求原有 Bearer Token，返回字段模型见 `backend/app/schemas/catalog.py`，对接说明见 [A 模块交接](A_DATA_HANDOFF.md)。写入仅通过本地导入/采集 CLI，不提供公共写接口。
 
+省级地区标签统一为简称，“广东”与“广东省”查询得到相同结果；API返回规范简称。城市继续沿用项目标签“广州/佛山/顺德”，不自动把顺德并入佛山查询结果。未知城市、票价和开放信息保持null。
+
 | 方法 | 路径 | 返回 |
 |---|---|---|
 | GET | `/api/catalog/pois?city=广州&limit=100&offset=0` | `Poi[]`，城市可省略，limit 1–200 |

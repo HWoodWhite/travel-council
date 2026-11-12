@@ -17,7 +17,7 @@ cd backend
 .venv/bin/python -m pytest -q
 ```
 
-当前结果：**74 passed，1 warning**。包含原有34项及A的40项（含参数化场景）。warning是Starlette TestClient使用httpx的弃用提示，没有测试失败。第一轮59项基础测试仍全部通过，本轮新增官方目录与地图接入相关测试。
+当前结果：**80 passed，1 warning**。包含原有34项及A的46项（含参数化场景）。warning是Starlette TestClient使用httpx的弃用提示，没有测试失败。第一轮59项基础测试仍全部通过，本轮新增官方目录与地图接入相关测试。
 
 本轮新增验证：实际提交的5347条官方快照SHA-256与条数、完整导入和重复导入、公开页面解析与格式改变拒绝、等级去重、未知字段及地名校验、分页与请求预算、后续搜索失败的整批回滚、人工字段保留、三种交通方式单位/费用/步行处理、缓存命中/过期、矩阵预算提前拒绝，以及详情补全保留原ID和门票。
 
@@ -49,17 +49,19 @@ backend/.venv/bin/python scripts/catalog.py --database .cache/a-demo.db import b
 backend/.venv/bin/python scripts/catalog.py import backend/data/catalog/guangfo_seed.json
 ```
 
-随后已实际联网执行 `backend/.venv/bin/python scripts/catalog.py sync-official`，成功获取5349条原始记录、去重为5347条并导入。默认本机库当前5354条目录记录、3条原有交通样本，升级版本1、2、3；官方快照中有3533条城市标签、0条坐标，缺失信息如实保留。抓取来源及哈希见数据manifest。源码和数据快照可提交，本机数据库和虚拟环境被Git忽略。
+随后已实际联网执行 `backend/.venv/bin/python scripts/catalog.py sync-official`，成功获取5349条原始记录、去重为5347条并导入。随后三地六类实际采集加入401条独立高德ID，五个细化场馆补全坐标并保存五条地图路线。默认本机库当前5755条目录、406条带坐标记录及8条路线，升级版本1、2、3、4；官方快照中有3533条城市标签、0条坐标，缺失信息如实保留。抓取来源及哈希见数据manifest。源码和数据快照可提交，本机数据库和虚拟环境被Git忽略。
+
+已执行`backup_db.py`，默认库升级和本轮地图数据导入前的一致性备份通过`PRAGMA quick_check`；位置见[A完成清单](A_COMPLETION_CHECKLIST.md)。`check_a.py`可让组员在独立库复现离线完整性/导入/重复导入/筛选/重新连接读取，并可显式启用有请求上限的三地采集。
 
 ## 真实Key及本机HTTP验收
 
 配置本机Key后，已实际执行地点检索、POI 2.0详情、步行、驾车、公交地铁、缓存及SQLite持久化，共10项检查通过。另在浏览器点击执行健康检查、开发登录、官方景区查询、创建旅行并读回，4组HTTP检查通过。使用独立的`.cache/map-verification.db`，不修改默认旅行库。完整结果、首次公交查询限制和复现命令见[A真实接口验收记录](A_LIVE_TEST_REPORT.md)。
 
-本轮重新执行`backend/.venv/bin/python -m pytest backend/tests -q --junitxml=.cache/backend-test-results.xml`，仍为74 passed、1 warning。自动测试与真实外部调用分别记录。
+本轮重新执行`backend/.venv/bin/python -m pytest backend/tests -q --junitxml=.cache/backend-test-results.xml`，结果为80 passed、1 warning；新增跨来源省份统一与旧库升级、重复补全幂等、每批请求计数、独立CLI保护及在线WAL备份测试。自动测试与真实外部调用分别记录。
 
 ## 未验收与限制
 
-- 真实地图验收只覆盖广州三个地点；六类城市批量采集、跨城市公交、指定未来日期和时间的外部调用仍待验证。MockTransport覆盖边界不等于这些场景已获真实账号支持。
+- 真实地图验收覆盖三地六类每关键词一页的采集、五个场馆详情与五条路线（含跨城公交）；指定未来日期和时间、更多分页及全城覆盖仍未验收。MockTransport覆盖边界不等于这些场景已获真实账号支持。
 - 种子交通耗时是估算或未知，没有假装为实测。覆盖范围见数据说明。
 - 停止入场、预约余量、饮食、无障碍及连续步行规则仍需B/C/D结合产品继续核实或完善；A提供原始字段，不修改C的校验语义。
 - 未修改前端，本轮未执行H5/微信构建或真机联调。多人端到端验收由小组完成。

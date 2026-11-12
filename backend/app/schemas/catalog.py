@@ -6,6 +6,16 @@ from zoneinfo import ZoneInfo
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator, model_validator
 
 
+def normalize_province(value: str | None) -> str | None:
+    if value is None:
+        return None
+    value = value.strip()
+    for suffix in ("壮族自治区", "维吾尔自治区", "回族自治区", "特别行政区", "自治区", "省", "市"):
+        if value.endswith(suffix):
+            return value[:-len(suffix)] or None
+    return value or None
+
+
 class CatalogModel(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, allow_inf_nan=False)
 
@@ -72,6 +82,11 @@ class Poi(CatalogModel):
     opening: OpeningRule | None = None
     sources: list[Evidence] = Field(min_length=1)
     notes: str = ""
+
+    @field_validator("province")
+    @classmethod
+    def canonical_province(cls, value):
+        return normalize_province(value)
 
     @field_validator("timezone")
     @classmethod

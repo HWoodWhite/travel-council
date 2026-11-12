@@ -38,7 +38,19 @@ def _catalog_search(connection):
     connection.execute("CREATE INDEX idx_catalog_category ON catalog_pois(category, id)")
 
 
-MIGRATIONS = ((1, _catalog), (2, _snapshots), (3, _catalog_search))
+def _province_labels(connection):
+    import json
+    from ..schemas.catalog import normalize_province
+    for poi_id, payload, province in connection.execute("SELECT id, payload, province FROM catalog_pois").fetchall():
+        data = json.loads(payload)
+        normalized = normalize_province(data.get("province"))
+        if normalized != province or normalized != data.get("province"):
+            data["province"] = normalized
+            connection.execute("UPDATE catalog_pois SET province=?, payload=? WHERE id=?",
+                               (normalized, json.dumps(data, ensure_ascii=False), poi_id))
+
+
+MIGRATIONS = ((1, _catalog), (2, _snapshots), (3, _catalog_search), (4, _province_labels))
 
 
 def apply_migrations(repository):

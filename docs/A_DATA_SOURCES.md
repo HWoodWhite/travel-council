@@ -44,7 +44,7 @@
 
 官方文档：[地点搜索](https://lbs.amap.com/api/webservice/guide/api-advanced/search)、[地点详情2.0](https://lbs.amap.com/api/webservice/guide/api-advanced/newpoisearch)、[路径规划](https://lbs.amap.com/api/webservice/guide/api/direction)、[申请Key](https://lbs.amap.com/api/webservice/guide/create-project/get-key)。
 
-本机配置Key后，实际通过地点检索、POI 2.0详情、步行、驾车及公交地铁查询，并验证缓存和持久化。样本是广州的三个地点，不代表全国覆盖、六类批量采集或所有账号权限均已验收；模拟响应测试继续覆盖异常与边界。铁路车票/余票、门票实时库存及全网餐饮价格不在当前接口覆盖范围；不能通过LLM或地图人均消费字段编造。
+本机配置Key后，实际通过三地六类受控采集（18次请求、401条独立高德ID）、五个场馆POI 2.0详情及步行/驾车/公交查询，包含两段跨城市标签的公交线路，并验证缓存和持久化。不代表全国全量、全城采全、未来时段或所有账号权限均已验收；模拟响应测试继续覆盖异常与边界。铁路车票/余票、门票实时库存及全网餐饮价格不在当前接口覆盖范围；不能通过LLM或地图人均消费字段编造。
 
 ## 4. 类似项目怎么取得数据
 

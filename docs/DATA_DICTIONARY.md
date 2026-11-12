@@ -13,6 +13,8 @@
 | `planning_input_snapshots(trip_id, run_id, request_id, payload)` | `(trip_id,run_id)`主键及`(trip_id,request_id)`唯一约束；不可变输入快照，仅服务端读取 |
 | `catalog_pois.province/category` | 升级3新增检索列与索引，旧记录回填；官方未知城市在JSON中为null，索引列用空串表示未知 |
 
+升级4将旧目录的省级地区标签统一为简称，例如“广东省→广东”“北京市→北京”，同步JSON与索引列，保持地点ID及来源不变。新数据及省份查询参数使用同一规范，避免官方与地图数据分成两组。
+
 快照保留旅行、正式需求、上一版计划及对应反馈、协商、基础/目标版本、运行/请求ID和未提交成员ID。与运行记录、旅行状态一起提交；新worker使用快照，历史任务没有的快照不伪造回填。
 
 目录JSON字段以 `schemas/catalog.py` 为准：来源和核实日期必填；未知数值为null；开放窗口采用ISO星期1–7及日期例外，缺星期表示未知，空窗口表示关闭。周历和路线有维护有效期；每个地点带时区；当前事实适配只支持Asia/Shanghai。交通质量为verified/estimated/unknown，费用CNY人均，耗时分钟，坐标须与坐标系一起提供。

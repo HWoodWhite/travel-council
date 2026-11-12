@@ -121,5 +121,21 @@ def test_explicit_detail_enrichment_keeps_canonical_id_and_fee(repo):
     enriched = MapDataService(repo, client).enrich_poi(original.id, "amap:B00000")
     assert enriched.id == original.id and enriched.ticket_cny == 10
     assert enriched.longitude == 113.3
+    assert enriched.province == "广东"
     assert enriched.opening is None and enriched.opening_hours_text
     assert catalog.coverage()["pois"] == 1
+    repeated = MapDataService(repo, client).enrich_poi(original.id, "amap:B00000")
+    assert repeated == enriched
+
+
+def test_city_collection_reports_own_requests_and_rejects_empty_categories(repo):
+    client = AmapCatalogClient("test-key", transport=httpx.MockTransport(
+        lambda request: httpx.Response(200, json={"status": "1", "pois": [poi_data()]})))
+    service = MapDataService(repo, client)
+    for _ in range(2):
+        result = service.refresh_city("广州", categories=["meal"], max_pages=1)
+        assert result["requests"] == 1
+    assert client.request_count == 2 and service.catalog.coverage()["pois"] == 1
+    with pytest.raises(MapDataError, match="类别"):
+        service.refresh_city("广州", categories=[])
+    assert client.request_count == 2

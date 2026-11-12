@@ -30,16 +30,17 @@ class MapDataService:
         return self.client
 
     def refresh_city(self, city, *, categories=None, max_pages=8):
-        categories = categories or list(CITY_QUERIES)
+        categories = list(CITY_QUERIES) if categories is None else categories
         if not categories or any(c not in CITY_QUERIES for c in categories):
             raise MapDataError("类别不支持；可用 attraction/museum/park/meal/hotel/transport")
+        request_start = self._client().request_count
         pois = {}
         for category in dict.fromkeys(categories):
             for poi in self._client().search_pois(city, CITY_QUERIES[category], max_pages=max_pages, category=category):
                 pois[poi.id] = self._preserve_reviewed_fields(poi)
         result = self.catalog.import_catalog(CatalogImport(pois=list(pois.values())))
         return {**result, "city": city, "categories": categories,
-                "requests": self._client().request_count, "exhaustive": False,
+                "requests": self._client().request_count - request_start, "exhaustive": False,
                 "note": "每类最多200条，达到接口结果上限时应按区县或关键词细分，不能声称已采全集"}
 
     def search_and_store(self, city, keyword, *, max_pages=8):
@@ -73,7 +74,9 @@ class MapDataService:
         ) if getattr(details, field) is not None}
         if not existing.city:
             changes["city"] = details.city
-        changes["sources"] = existing.sources + details.sources
+        if not existing.province:
+            changes["province"] = details.province
+        changes["sources"] = existing.sources + [s for s in details.sources if s not in existing.sources]
         enriched = existing.model_copy(update=changes)
         self.catalog.import_catalog(CatalogImport(pois=[enriched]))
         return enriched

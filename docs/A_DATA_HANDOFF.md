@@ -2,7 +2,7 @@
 
 本模块基于 C 的 `feat/c-business-api` 提交 `8f1e804` 开发，A 分支为 `feat/a-data-storage`。保留 C 的业务状态 JSON 和 `BusinessStore.transaction(trip_id)`，新增可重复升级、任务输入快照、地点/交通目录、导入查询及事实适配。代码不包含真实 AI；前端仍由 D 接入。
 
-现已实际联网下载并导入5347条文旅部景区目录，不再依赖7条细化样本作为唯一数据。已实现六类城市采集、详情补全、步行/公交/驾车及1小时路线缓存；本机Key已通过广州三个地点的小范围真实调用验收，六类批量采集仍待联调。详情见[真实接口验收](A_LIVE_TEST_REPORT.md)、[数据源调研](A_DATA_SOURCES.md)和[Key申请配置](A_MAP_SETUP.md)。
+现已实际联网下载并导入5347条文旅部景区目录，不再依赖7条细化样本作为唯一数据。已实现六类城市采集、详情补全、步行/公交/驾车及1小时路线缓存；本机Key已通过广州/佛山/顺德六类受控采集（401条独立高德ID）、五个场馆详情及五条路线查询，包含两段跨城市标签的公交线路。A本机完成情况及提交步骤见[A完成清单](A_COMPLETION_CHECKLIST.md)。详情见[真实接口验收](A_LIVE_TEST_REPORT.md)、[数据源调研](A_DATA_SOURCES.md)和[Key申请配置](A_MAP_SETUP.md)。
 
 ## 1. 完成内容
 
@@ -10,7 +10,7 @@
 - JSON 整批原子导入；地点 ID、路线起终点+方式为唯一键，重复导入更新已有记录。
 - 按城市分页查询地点、读取单地点、查询有方向的交通路线。
 - 供 B 使用的 Python 查询入口和供 D/C 使用的只读认证 HTTP 接口。
-- 可选高德关键词地点采集及步行路径采集，限定请求超时、转换秒/分钟、保留预测属性并隐藏 Key。
+- 可选高德分页/六类地点采集及步行、驾车、公交地铁路线采集，限定请求超时、转换秒/分钟、保留预测属性并隐藏 Key。
 - 供 C 使用的本地 `facts_provider`，不在规划校验时请求外部网络。
 - 版本化数据库升级，兼容 E 的旧用户表和 C 的原始 `trip_business_state` JSON。
 - 新任务的输入快照与任务、旅行状态在同一事务落库；worker 从快照获取输入。
@@ -125,7 +125,7 @@ C 的 `BusinessService._context` 有一处必要适配：优先读取输入快�
 
 ## 6. 可选高德采集
 
-需要团队自己申请有相应服务权限的 Web 服务 Key，放在本机环境变量 `AMAP_WEB_SERVICE_KEY` 或 `backend/.env`。不把 Key 写进小程序或提交到 Git。2026-11-12本机Key已实际通过地点检索、POI详情及三种交通方式验收；其他组员仍需配置自己的环境并验证权限，结果见[真实接口验收](A_LIVE_TEST_REPORT.md)。
+需要团队自己申请有相应服务权限的 Web 服务 Key，放在本机环境变量 `AMAP_WEB_SERVICE_KEY` 或 `backend/.env`。不把 Key 写进小程序或提交到 Git。2026-11-12本机Key已实际通过三地六类地点采集、五个场馆POI详情及三种交通方式（含跨城公交）验收；其他组员仍需配置自己的环境并验证权限，结果见[真实接口验收](A_LIVE_TEST_REPORT.md)。
 
 ```bash
 # 在已设置本机 AMAP_WEB_SERVICE_KEY 的终端执行
@@ -141,7 +141,7 @@ backend/.venv/bin/python scripts/catalog.py amap-walk --from-id 'amap:起点ID' 
 
 ## 7. 升级与协作顺序
 
-初始化在 `SQLiteRepository` 中执行现有基础表兼容处理，然后按 `schema_migrations` 升级 A/C 扩展。没有拆散或删除 C 的业务 JSON；旧版本/反馈仍按原契约读取。升级前停后端并备份现有数据库文件（服务停止后再复制），升级失败不删除数据库，保留报错定位。
+初始化在 `SQLiteRepository` 中执行现有基础表兼容处理，然后按 `schema_migrations` 升级 A/C 扩展。没有拆散或删除 C 的业务 JSON；旧版本/反馈仍按原契约读取。升级前执行`backend/.venv/bin/python scripts/backup_db.py`创建SQLite一致性备份；若采用手工复制，则先停止后端再复制，升级失败不删除数据库，保留报错定位。
 
 升级后的库请搭配A代码使用。C旧分支的原始INSERT没有显式列名，无法向新增revision列后的表写入；如需切回未升级代码测试，请使用另一条 `TRAVEL_COUNCIL_DB_PATH`，不要将已升级库交给旧代码写入。
 

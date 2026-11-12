@@ -1,7 +1,7 @@
 """Atomic catalog imports and bounded, indexed queries. No HTTP or AI calls."""
 from datetime import datetime, timezone
 
-from ..schemas.catalog import CatalogImport, Poi, Route
+from ..schemas.catalog import CatalogImport, Poi, Route, normalize_province
 
 
 class CatalogRepository:
@@ -48,6 +48,7 @@ class CatalogRepository:
     def list_pois(self, city=None, *, province=None, category=None, keyword=None, limit=100, offset=0):
         if not 1 <= limit <= 200 or offset < 0:
             raise ValueError("limit 须为 1–200，offset 须非负")
+        province = normalize_province(province)
         sql, args = "SELECT payload FROM catalog_pois", []
         conditions = []
         for column, value in (("city", city), ("province", province), ("category", category)):
