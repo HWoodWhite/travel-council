@@ -1,0 +1,394 @@
+import hashlib
+import logging
+import os
+from uuid import uuid4
+
+from ..repositories import sqlite_repository
+from ..repositories.business_store import BusinessStore
+from ..schemas import Plan, PlanResponse
+from ..schemas.business import (
+    ConfirmationRecord, DecisionQuestion, DecisionRecord, FeedbackRecord,
+    RunView, StoredRun, utc_now,
+)
+from ..schemas.validation import ValidationFacts
+from ..validators.business_validator import validate_plan
+from .planning_port import LegacyMockProvider, PlanningInput
+
+logger = logging.getLogger(__name__)
+
+
+class BusinessError(Exception):
+    def __init__(self, status, code, message, issues=None):
+        self.status = status
+        self.detail = {"code": code, "message": message}
+        if issues is not None:
+            self.detail["issues"] = [item.model_dump() for item in issues]
+        super().__init__(message)
+
+
+def conflict(code, message):
+    raise BusinessError(409, code, message)
+
+
+class BusinessService:
+    def __init__(self, store, provider=None, facts_provider=None):
+        self.store = store
+        self.repo = store.repository
+        self.provider = provider
+        self.facts_provider = facts_provider or (lambda trip, plan: ValidationFacts())
+
+    def _authorize(self, trip, user, organizer=False):
+        if not self.repo.has_membership(trip.id, user.id):
+            raise BusinessError(403, "not_member", "你还没有加入这场旅行")
+        if organizer and trip.organizer_id != user.id:
+            raise BusinessError(403, "organizer_required", "此操作仅限发起人")
+
+    def _preferences(self, trip):
+        return [p for member in trip.members
+                if (p := self.repo.get_preference(trip.id, member.id)) and p.submitted]
+
+    @staticmethod
+    def _current(state):
+        if not state.plans:
+            raise BusinessError(404, "plan_not_found", "当前还没有已生成的行程")
+        return state.plans[-1]
+
+    @staticmethod
+    def _view(run):
+        return RunView.model_validate(run.model_dump())
+
+    @staticmethod
+    def _fingerprint(kind, payload):
+        return hashlib.sha256((kind + payload.model_dump_json()).encode()).hexdigest()
+
+    def _existing_run(self, state, request_id, fingerprint):
+        for run in state.runs.values():
+            if run.request_id == request_id:
+                if run.fingerprint != fingerprint:
+                    conflict("idempotency_conflict", "同一个 request_id 不能用于不同请求")
+                return self._view(run)
+        return None
+
+    def _provider(self):
+        if self.provider is None:
+            raise BusinessError(503, "planner_unavailable", "规划服务尚未接入，请由 B 注册 PlanningProvider")
+        return self.provider
+
+    def start_run(self, trip_id, user, payload, kind="generate"):
+        fingerprint = self._fingerprint(kind, payload)
+        with self.store.transaction(trip_id) as (trip, state):
+            self._authorize(trip, user, organizer=True)
+            if state.active_run_id:
+                self._still_active(trip, state, state.active_run_id)
+            if existing := self._existing_run(state, payload.request_id, fingerprint):
+                return existing
+            if trip.status == "dissolved":
+                conflict("trip_dissolved", "旅行已解散")
+            if state.active_run_id:
+                conflict("run_in_progress", "已有任务正在处理，请轮询其状态")
+            version = len(state.plans)
+            if payload.expected_version != version:
+                conflict("stale_version", "行程版本已变化，请刷新后重试")
+            if kind == "generate":
+                if version or trip.status not in {"collecting", "ready_to_plan", "awaiting_decision"}:
+                    conflict("invalid_state", "当前阶段不能生成 V1；后续版本请使用 revise")
+                if any(d.status != "confirmed" for d in state.decisions):
+                    conflict("decisions_pending", "请先确认全部协商解读")
+                if not payload.force and len(self._preferences(trip)) < len(trip.members):
+                    conflict("preferences_pending", "仍有成员未提交需求；确认忽略后可使用 force=true")
+            else:
+                if version >= 3:
+                    conflict("version_limit", "最多生成 V3；请协商确认后手工调整")
+                if not version or trip.status != "reviewing":
+                    conflict("invalid_state", "当前阶段不能生成修订版本")
+                feedback = self._version_feedback(trip, state)
+                if not any(f.user_id == user.id for f in feedback):
+                    conflict("own_feedback_required", "发起人须先提交自己的反馈")
+                if not payload.force and len(feedback) < len(trip.members):
+                    conflict("feedback_pending", "仍有成员未反馈；确认忽略后可使用 force=true")
+                if not any(f.decision == "needs_changes" for f in feedback):
+                    conflict("no_change_requested", "当前没有需要修改的反馈")
+            provider = self._provider()
+            run = StoredRun(
+                id=str(uuid4()), trip_id=trip_id, kind=kind, target_version=version + 1,
+                provider=provider.name, request_id=payload.request_id,
+                fingerprint=fingerprint, previous_status=trip.status,
+            )
+            state.runs[run.id] = run
+            state.active_run_id = run.id
+            trip.status = "planning" if kind == "generate" else "revising"
+            return self._view(run)
+
+    def _context(self, trip, state, run):
+        return PlanningInput(
+            trip=trip.model_copy(deep=True), target_version=run.target_version,
+            preferences=self._preferences(trip),
+            previous_plan=state.plans[-1].model_copy(deep=True) if state.plans else None,
+            feedback=self._version_feedback(trip, state),
+            decisions=[d.model_copy(deep=True) for d in state.decisions],
+        )
+
+    def _still_active(self, trip, state, run_id):
+        if state.active_run_id != run_id:
+            return False
+        run = state.runs[run_id]
+        expired = (utc_now() - run.created_at).total_seconds() >= 180
+        if trip.status == "dissolved" or expired:
+            run.status = "cancelled" if trip.status == "dissolved" else "failed"
+            run.error = "旅行已解散，任务结果已丢弃" if trip.status == "dissolved" else "任务超过 180 秒，请使用新的 request_id 重试"
+            if trip.status != "dissolved":
+                trip.status = run.previous_status
+            if run.decision_id:
+                next(d for d in state.decisions if d.id == run.decision_id).status = "pending"
+            run.updated_at = utc_now()
+            state.active_run_id = None
+            return False
+        return True
+
+    def execute_run(self, trip_id, run_id):
+        """Trusted worker entry; never exposed as an HTTP publish endpoint."""
+        try:
+            with self.store.transaction(trip_id) as (trip, state):
+                if not self._still_active(trip, state, run_id):
+                    return
+                run = state.runs[run_id]
+                if run.status != "pending":
+                    return  # Duplicate worker delivery cannot publish twice.
+                run.status, run.updated_at = "running", utc_now()
+                context = self._context(trip, state, run)
+                decision = next((d.model_copy(deep=True) for d in state.decisions if d.id == run.decision_id), None)
+            provider = self._provider()
+            if run.kind == "interpret":
+                result = provider.interpret(decision, decision.content)
+                if not isinstance(result, str) or not result.strip() or len(result) > 4000:
+                    raise ValueError("Invalid interpretation")
+                with self.store.transaction(trip_id) as (trip, state):
+                    if not self._still_active(trip, state, run_id):
+                        return
+                    decision = next(d for d in state.decisions if d.id == run.decision_id)
+                    decision.interpretation, decision.status = result.strip(), "interpreted"
+                    state.runs[run_id].status = "completed"
+                    state.runs[run_id].updated_at = utc_now()
+                    state.active_run_id = None
+                return
+
+            result = provider.generate(context)
+            if isinstance(result, list):
+                questions = [DecisionQuestion.model_validate(q) for q in result]
+                if not questions or len(questions) > 10 or context.previous_plan is not None:
+                    raise ValueError("Questions are only supported before V1")
+                with self.store.transaction(trip_id) as (trip, state):
+                    if not self._still_active(trip, state, run_id):
+                        return
+                    state.decisions.extend(DecisionRecord(id=str(uuid4()), **q.model_dump()) for q in questions)
+                    state.runs[run_id].status = "waiting_for_organizer"
+                    state.runs[run_id].updated_at = utc_now()
+                    state.active_run_id = None
+                    trip.status = "awaiting_decision"
+                return
+
+            # At most two INTERNAL repair attempts, all within the same AI version.
+            for attempt in range(3):
+                plan = Plan.model_validate(result).model_copy(deep=True)
+                plan.id = f"{trip_id}-v{run.target_version}"
+                plan.trip_id, plan.version = trip_id, run.target_version
+                facts = self.facts_provider(context.trip, plan)
+                issues = validate_plan(plan, context.trip, context.preferences, facts)
+                with self.store.transaction(trip_id) as (trip, state):
+                    if not self._still_active(trip, state, run_id):
+                        return
+                    state.runs[run_id].validation_issues = issues
+                    state.runs[run_id].retry_count = attempt
+                    state.runs[run_id].updated_at = utc_now()
+                if not any(i.severity == "error" for i in issues):
+                    break
+                if attempt == 2:
+                    raise BusinessError(422, "validation_failed", "行程在两次修复后仍未通过校验", issues)
+                result = provider.repair(context, plan, issues)
+            with self.store.transaction(trip_id) as (trip, state):
+                if not self._still_active(trip, state, run_id):
+                    return
+                if len(state.plans) + 1 != run.target_version:
+                    conflict("stale_result", "生成结果对应的版本已过期")
+                plan.warnings = list(dict.fromkeys(plan.warnings + [i.message for i in issues if i.severity == "warning"]))
+                if provider.name == "mock-template":
+                    plan.warnings.insert(0, "Mock 固定模板，未按成员需求进行 AI 规划")
+                state.plans.append(plan)
+                trip.current_version, trip.status = plan.version, "reviewing"
+                state.runs[run_id].status = "completed"
+                state.runs[run_id].updated_at = utc_now()
+                state.active_run_id = None
+        except Exception as error:
+            logger.exception("Planning task failed: %s", run_id)
+            with self.store.transaction(trip_id) as (trip, state):
+                if not self._still_active(trip, state, run_id):
+                    return
+                run = state.runs[run_id]
+                run.status = "failed"
+                run.error = error.detail["message"] if isinstance(error, BusinessError) else "规划服务处理失败，请使用新的 request_id 重试"
+                run.updated_at = utc_now()
+                trip.status = run.previous_status
+                if run.decision_id:
+                    next(d for d in state.decisions if d.id == run.decision_id).status = "pending"
+                state.active_run_id = None
+
+    def get_run(self, trip_id, run_id, user):
+        with self.store.transaction(trip_id) as (trip, state):
+            self._authorize(trip, user)
+            if run_id not in state.runs:
+                raise BusinessError(404, "run_not_found", "任务不存在")
+            self._still_active(trip, state, run_id)
+            return self._view(state.runs[run_id])
+
+    def get_plan(self, trip_id, user, version=None):
+        with self.store.transaction(trip_id) as (trip, state):
+            self._authorize(trip, user)
+            plan = self._current(state)
+            if version is not None:
+                plan = next((p for p in state.plans if p.version == version), None)
+                if plan is None:
+                    raise BusinessError(404, "plan_not_found", "指定版本不存在")
+            return PlanResponse(trip_id=trip_id, version=plan.version, plan=plan,
+                                manual_revision=state.manual_revision if plan.version == len(state.plans) else 0)
+
+    def list_versions(self, trip_id, user):
+        with self.store.transaction(trip_id) as (trip, state):
+            self._authorize(trip, user)
+            return {"versions": [{"plan_id": p.id, "version": p.version} for p in state.plans],
+                    "manual_revision": state.manual_revision, "confirmation": state.confirmation,
+                    "confirmation_applies_to_original": state.manual_revision > 0}
+
+    @staticmethod
+    def _version_feedback(trip, state):
+        member_ids = {member.id for member in trip.members}
+        return [f for f in state.feedback.values() if f.version == len(state.plans) and f.user_id in member_ids]
+
+    def submit_feedback(self, trip_id, user, payload):
+        with self.store.transaction(trip_id) as (trip, state):
+            self._authorize(trip, user)
+            plan = self._current(state)
+            if plan.id != payload.plan_id:
+                conflict("stale_version", "只能反馈当前版本，请刷新行程")
+            if trip.status not in {"reviewing", "manual_resolution"}:
+                conflict("invalid_state", "当前阶段不再接受反馈")
+            if payload.node_id and payload.node_id not in {n.id for d in plan.days for n in d.nodes}:
+                raise BusinessError(422, "unknown_node", "反馈关联的节点不存在")
+            record = FeedbackRecord(**payload.model_dump(), user_id=user.id, version=plan.version)
+            state.feedback[f"{plan.version}:{user.id}"] = record
+            if plan.version == 3:
+                trip.status = "manual_resolution" if any(f.decision == "needs_changes" for f in self._version_feedback(trip, state)) else "reviewing"
+            return record
+
+    def get_feedback(self, trip_id, user, own=False, version=None):
+        with self.store.transaction(trip_id) as (trip, state):
+            self._authorize(trip, user, organizer=not own)
+            plan = self._current(state)
+            version = plan.version if version is None else version
+            if not any(p.version == version for p in state.plans):
+                raise BusinessError(404, "plan_not_found", "指定版本不存在")
+            if own:
+                return state.feedback.get(f"{version}:{user.id}")
+            if f"{version}:{user.id}" not in state.feedback:
+                conflict("own_feedback_required", "请先提交自己对该版本的反馈，再查看全员意见")
+            feedback = [f for f in state.feedback.values() if f.version == version]
+            return {"version": version, "feedback": feedback,
+                    "pending_member_ids": [m.id for m in trip.members if not any(f.user_id == m.id for f in feedback)]}
+
+    def confirm_plan(self, trip_id, user, payload):
+        with self.store.transaction(trip_id) as (trip, state):
+            self._authorize(trip, user, organizer=True)
+            plan = self._current(state)
+            if payload.plan_id != plan.id or payload.expected_manual_revision != state.manual_revision:
+                conflict("stale_version", "行程已变化，请刷新后确认")
+            if trip.status == "confirmed":
+                if state.confirmation.direct_lock != payload.direct_lock:
+                    conflict("already_confirmed", "行程已经以其他确认方式锁定")
+                return state.confirmation
+            if trip.status not in {"reviewing", "manual_resolution"}:
+                conflict("invalid_state", "当前阶段不能确认行程")
+            feedback = self._version_feedback(trip, state)
+            unanimous = len(feedback) == len(trip.members) and all(f.decision == "accept" for f in feedback)
+            if payload.direct_lock:
+                if not payload.acknowledged:
+                    conflict("acknowledgement_required", "直接锁定需要二次确认 acknowledged=true")
+            elif not unanimous:
+                conflict("not_unanimous", "尚未全员接受；协商后可使用直接锁定并二次确认")
+            state.confirmation = ConfirmationRecord(plan_id=plan.id, user_id=user.id, direct_lock=payload.direct_lock, unanimous=unanimous)
+            trip.status = "confirmed"
+            return state.confirmation
+
+    def update_manual_plan(self, trip_id, user, payload):
+        # External fact lookup occurs outside the database transaction.
+        with self.store.transaction(trip_id) as (trip, state):
+            self._authorize(trip, user, organizer=True)
+            snapshot = trip.model_copy(deep=True)
+        facts = self.facts_provider(snapshot, payload.plan)
+        with self.store.transaction(trip_id) as (trip, state):
+            self._authorize(trip, user, organizer=True)
+            current = self._current(state)
+            if trip.status != "confirmed":
+                conflict("invalid_state", "确认行程后才可手工修改")
+            if payload.plan_id != current.id or payload.expected_manual_revision != state.manual_revision:
+                conflict("stale_revision", "行程已被修改，请刷新后重试")
+            candidate = payload.plan
+            if (candidate.id, candidate.trip_id, candidate.version) != (current.id, trip_id, current.version):
+                raise BusinessError(422, "immutable_identity", "手工修改不能改变计划 ID、旅行 ID 或 AI 版本")
+            issues = validate_plan(candidate, trip, self._preferences(trip), facts)
+            if any(i.severity == "error" for i in issues):
+                raise BusinessError(422, "validation_failed", "修改未通过校验，未保存", issues)
+            state.manual_history.append(current)
+            candidate = candidate.model_copy(deep=True)
+            candidate.warnings = list(dict.fromkeys(candidate.warnings + [i.message for i in issues if i.severity == "warning"]))
+            state.plans[-1] = candidate
+            state.manual_revision += 1
+            return {"plan": candidate, "manual_revision": state.manual_revision, "validation_issues": issues,
+                    "confirmation_applies_to_original": True}
+
+    def get_decisions(self, trip_id, user):
+        with self.store.transaction(trip_id) as (trip, state):
+            self._authorize(trip, user, organizer=True)
+            return state.decisions
+
+    def submit_consensus(self, trip_id, decision_id, user, payload):
+        fingerprint = self._fingerprint("interpret:" + decision_id, payload)
+        with self.store.transaction(trip_id) as (trip, state):
+            self._authorize(trip, user, organizer=True)
+            if state.active_run_id:
+                self._still_active(trip, state, state.active_run_id)
+            if existing := self._existing_run(state, payload.request_id, fingerprint):
+                return existing
+            if trip.status != "awaiting_decision" or state.active_run_id:
+                conflict("invalid_state", "当前阶段不能提交协商结论")
+            decision = next((d for d in state.decisions if d.id == decision_id), None)
+            if decision is None:
+                raise BusinessError(404, "decision_not_found", "待决策事项不存在")
+            if decision.status == "confirmed" or decision.revision != payload.expected_revision:
+                conflict("stale_decision", "协商记录已变化，请刷新后重试")
+            provider = self._provider()
+            decision.content, decision.interpretation = payload.content, None
+            decision.revision += 1
+            decision.status = "interpreting"
+            run = StoredRun(id=str(uuid4()), trip_id=trip_id, kind="interpret", target_version=1,
+                            provider=provider.name, request_id=payload.request_id, fingerprint=fingerprint,
+                            previous_status=trip.status, decision_id=decision_id)
+            state.runs[run.id], state.active_run_id = run, run.id
+            return self._view(run)
+
+    def confirm_decision(self, trip_id, decision_id, user, payload):
+        with self.store.transaction(trip_id) as (trip, state):
+            self._authorize(trip, user, organizer=True)
+            if trip.status != "awaiting_decision" or state.active_run_id:
+                conflict("invalid_state", "当前阶段不能确认协商解读")
+            decision = next((d for d in state.decisions if d.id == decision_id), None)
+            if decision is None:
+                raise BusinessError(404, "decision_not_found", "待决策事项不存在")
+            if decision.revision != payload.expected_revision or decision.status not in {"interpreted", "confirmed"}:
+                conflict("stale_decision", "请先查看最新解读再确认")
+            decision.status = "confirmed"
+            return decision
+
+
+business_store = BusinessStore(sqlite_repository)
+business_service = BusinessService(
+    business_store, LegacyMockProvider() if os.getenv("PLANNING_PROVIDER") == "mock" else None,
+)

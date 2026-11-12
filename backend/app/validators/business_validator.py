@@ -1,0 +1,131 @@
+import math
+import re
+from datetime import datetime, timedelta
+
+from ..schemas import Plan, ValidationIssue
+from ..schemas.validation import ValidationFacts
+
+
+def _minutes(value: str) -> int:
+    if not re.fullmatch(r"\d{2}:\d{2}", value):
+        raise ValueError("时间格式须为 HH:mm")
+    parsed = datetime.strptime(value, "%H:%M")
+    return parsed.hour * 60 + parsed.minute
+
+
+def validate_plan(plan: Plan, trip=None, preferences=(), facts: ValidationFacts | None = None):
+    """Costs are per person in one currency. Missing facts stay unverified.
+
+    must_visit accepts exact POI IDs or legacy exact titles, not fuzzy matching.
+    Free-text constraints need B/A structured facts; never infer a pass.
+    """
+    issues = []
+    facts = facts or ValidationFacts()
+
+    def issue(code, message, node=None, severity="error"):
+        issues.append(ValidationIssue(code=code, severity=severity, message=message, node_id=node))
+
+    days = [day.day for day in plan.days]
+    if not days or days != list(range(1, len(days) + 1)):
+        issue("invalid_days", "行程必须按连续的天数从第 1 天排列")
+    if trip and days != list(range(1, trip.days + 1)):
+        issue("trip_days_mismatch", "行程天数与旅行日期不一致")
+    if not math.isfinite(plan.estimated_cost_per_member) or plan.estimated_cost_per_member < 0:
+        issue("invalid_total_cost", "人均预算必须是非负有限数值")
+
+    seen, names, identifiers = set(), set(), set()
+    total_cost = 0.0
+    intervals, walking_by_day = [], []
+    start_date = datetime.strptime(trip.start_date, "%Y-%m-%d") if trip else None
+    for day in plan.days:
+        if not day.nodes:
+            issue("empty_day", f"第 {day.day} 天没有行程节点")
+        previous_end, previous_node = None, None
+        walking, unknown_legs = 0, False
+        date = start_date + timedelta(days=day.day - 1) if start_date and 1 <= day.day <= 5 else None
+        for node in day.nodes:
+            walking += facts.node_walking_minutes.get(node.id, 0)
+            if not node.id.strip() or node.id in seen:
+                issue("duplicate_node_id", "行程节点 ID 不能为空或重复", node.id)
+            seen.add(node.id)
+            names.add(node.title.strip())
+            if node.poi_id:
+                identifiers.add(node.poi_id)
+            if trip and node.city not in {city.city for city in trip.cities}:
+                issue("city_outside_trip", "行程包含未选择的城市", node.id)
+            if not math.isfinite(node.estimated_cost) or node.estimated_cost < 0:
+                issue("negative_cost", "节点费用必须是非负有限数值", node.id)
+            else:
+                total_cost += node.estimated_cost
+            try:
+                start, end = _minutes(node.start_time), _minutes(node.end_time)
+            except (ValueError, TypeError):
+                issue("invalid_time_format", "时间必须使用有效的 HH:mm 格式", node.id)
+                previous_node = None
+                continue
+            if end <= start:
+                issue("invalid_time_range", "节点结束时间必须晚于开始时间；跨日活动应拆成两天", node.id)
+            if previous_end is not None and start < previous_end:
+                issue("schedule_overlap", "行程节点时间发生重叠", node.id)
+            if previous_node:
+                leg = facts.legs.get(f"{previous_node.id}->{node.id}")
+                if leg:
+                    walking += leg.walking_minutes
+                    if start - previous_end < leg.duration_minutes:
+                        issue("insufficient_transfer_time", "相邻地点之间没有留够交通时间", node.id)
+                else:
+                    unknown_legs = True
+            if date:
+                intervals.append((date + timedelta(minutes=start), date + timedelta(minutes=end), node.id))
+                if node.type == "poi":
+                    place = facts.places.get(node.poi_id or "")
+                    windows = place.opening_hours.get(date.date().isoformat()) if place else None
+                    if windows is None:
+                        issue("opening_hours_unverified", "缺少该日期的营业时间，尚未验证", node.id, "warning")
+                    else:
+                        try:
+                            inside = any(_minutes(a) <= start and end <= _minutes(b) for a, b in windows)
+                            if not inside:
+                                issue("outside_opening_hours", "安排不在营业时间内", node.id)
+                        except ValueError:
+                            issue("invalid_opening_hours", "营业时间数据格式有误", node.id)
+            previous_end = max(previous_end, end) if previous_end is not None else end
+            previous_node = node
+        walking_by_day.append((walking, unknown_legs))
+        if trip and unknown_legs:
+            issue("transport_unverified", f"第 {day.day} 天部分交通耗时、步行量缺少数据", severity="warning")
+
+    if math.isfinite(plan.estimated_cost_per_member) and total_cost > plan.estimated_cost_per_member + 0.01:
+        issue("underestimated_cost", "总人均费用低于各节点人均费用之和")
+    if trip:
+        start_at = start_date + timedelta(minutes=_minutes(trip.start_time))
+        end_at = datetime.strptime(trip.end_date, "%Y-%m-%d") if trip.end_date else start_date + timedelta(days=trip.days - 1)
+        end_at += timedelta(minutes=_minutes(trip.end_time or "23:59"))
+        if any(a < start_at or b > end_at for a, b, _ in intervals):
+            issue("outside_trip_window", "行程超出旅行开始或结束时间")
+    for pref in preferences:
+        if not pref.submitted:
+            continue
+        if pref.budget is not None and max(total_cost, plan.estimated_cost_per_member) > pref.budget:
+            issue("budget_exceeded", "行程超出成员的预算上限")
+        if any(place.strip() not in names | identifiers for place in pref.must_visit):
+            issue("missing_required_place", "行程未覆盖成员指定的必去地点（按 ID 或完整名称核对）")
+        if any(place.strip() in names | identifiers for place in pref.avoid):
+            issue("avoided_place", "行程包含成员明确排除的地点")
+        if any(place.strip() not in names | identifiers for place in pref.avoid):
+            issue("avoid_unverified", "未命中具体地点的避开事项需要语义或标签检查", severity="warning")
+        try:
+            lower = datetime.fromisoformat(pref.available_from) if pref.available_from else None
+            upper = datetime.fromisoformat(pref.available_until) if pref.available_until else None
+            if any((lower and a < lower) or (upper and b > upper) for a, b, _ in intervals):
+                issue("outside_member_window", "行程超出成员可参与的时间范围")
+        except (ValueError, TypeError):
+            issue("invalid_availability", "成员可用时间格式有误")
+        if pref.walking_limit_minutes is not None:
+            if any(walk > pref.walking_limit_minutes for walk, _ in walking_by_day):
+                issue("walking_limit_exceeded", "单日已知步行量超出成员上限")
+            if any(n.id not in facts.node_walking_minutes for d in plan.days for n in d.nodes):
+                issue("walking_unverified", "部分节点内部步行耗时未提供，步行上限尚未完整验证", severity="warning")
+        if pref.dietary_restrictions or pref.dietary_note or pref.accessibility_needs or pref.note:
+            issue("text_constraints_unverified", "饮食、无障碍或补充文字要求需进一步核实", severity="warning")
+    return list({(i.code, i.node_id, i.message): i for i in issues}.values())

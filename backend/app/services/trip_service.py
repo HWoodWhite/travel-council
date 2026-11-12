@@ -3,6 +3,7 @@ import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import uuid4
+from functools import wraps
 
 from ..repositories import mock_repository
 from ..schemas import CityStop, JoinTripPayload, Member, Trip, TripCreate, User
@@ -17,6 +18,15 @@ class TripFullError(ValueError):
 
 class MemberRemovalError(ValueError):
     pass
+
+
+def serialized(method):
+    """Coordinate legacy trip mutations with C's local SQLite transaction port."""
+    @wraps(method)
+    def call(*args, **kwargs):
+        with mock_repository.lock:
+            return method(*args, **kwargs)
+    return call
 
 
 class TripService:
@@ -51,21 +61,25 @@ class TripService:
             )
         return trip.model_copy(update={"members": members})
 
+    @serialized
     def get_trip(self, trip_id: str) -> Trip:
         trip = mock_repository.get_trip(trip_id)
         if trip is None:
             raise TripNotFoundError(trip_id)
         return self._hydrate_members(trip)
 
+    @serialized
     def get_trip_for_user(self, trip_id: str, user: User) -> Trip:
         trip = self.get_trip(trip_id)
         if trip.id != "demo-trip" and not mock_repository.has_membership(trip.id, user.id):
             raise PermissionError(trip_id)
         return trip
 
+    @serialized
     def list_trips(self, user: User):
         return [self._hydrate_members(trip) for trip in mock_repository.list_trips_for_user(user.id)]
 
+    @serialized
     def archive_trip_for_user(self, trip_id: str, user: User):
         trip = self.get_trip_for_user(trip_id, user)
         end_at = datetime.strptime(f"{trip.end_date or trip.start_date} {trip.end_time or '23:59'}", "%Y-%m-%d %H:%M")
@@ -84,6 +98,7 @@ class TripService:
             })
         return result
 
+    @serialized
     def restore_trip_for_user(self, trip_id: str, user: User):
         entries = {trip.id for trip, _ in mock_repository.list_archived_trips_for_user(user.id)}
         if trip_id not in entries:
@@ -91,6 +106,7 @@ class TripService:
         mock_repository.restore_membership(trip_id, user.id)
         return self.get_trip_for_user(trip_id, user)
 
+    @serialized
     def dissolve_trip(self, trip_id: str, user: User) -> Trip:
         trip = self.get_trip_for_user(trip_id, user)
         if trip.organizer_id != user.id:
@@ -102,6 +118,7 @@ class TripService:
             raise ValueError("已结束的旅行无需解散，可以直接删除记录")
         return self._hydrate_members(mock_repository.save_trip(trip.model_copy(update={"status": "dissolved"})))
 
+    @serialized
     def create_trip(self, payload: TripCreate, user: User) -> Trip:
         cities = list(dict.fromkeys(city.strip() for city in payload.cities if city.strip()))
         if not cities:
@@ -159,6 +176,7 @@ class TripService:
         mock_repository.add_membership(saved_trip.id, user.id, "organizer")
         return self._hydrate_members(saved_trip)
 
+    @serialized
     def remove_member(self, trip_id: str, member_id: str, user: User) -> Trip:
         trip = self.get_trip_for_user(trip_id, user)
         if trip.organizer_id != user.id:
@@ -181,11 +199,14 @@ class TripService:
             raise PermissionError(trip_id)
         return [{"user_id": row["user_id"], "nickname": row["nickname"], "requested_at": row["requested_at"]} for row in mock_repository.list_pending_join_requests(trip_id)]
 
+    @serialized
     def review_join_request(self, trip_id: str, member_id: str, approve: bool, user: User) -> Trip:
         trip = self.get_trip_for_user(trip_id, user)
         if trip.organizer_id != user.id:
             raise PermissionError(trip_id)
         request = mock_repository.get_join_request(trip_id, member_id)
+        if trip.status not in {"collecting", "ready_to_plan"}:
+            raise MemberRemovalError("开始规划后不能变更成员")
         if request is None or request["status"] != "pending":
             raise MemberRemovalError("加入申请不存在或已处理")
         if not approve:
@@ -202,12 +223,17 @@ class TripService:
         mock_repository.save_join_request(trip_id, member_id, applicant.nickname, "approved")
         return self._hydrate_members(saved)
 
+    @serialized
     def join_trip(self, payload: JoinTripPayload, user: User) -> Trip:
         trip = mock_repository.get_trip_by_invite_code(payload.invite_code)
         if trip is None:
             raise TripNotFoundError(payload.invite_code)
+        if trip.status == "dissolved":
+            raise TripFullError("旅行已解散，不能加入")
         if mock_repository.has_membership(trip.id, user.id):
             return self._hydrate_members(trip)
+        if trip.status not in {"collecting", "ready_to_plan"}:
+            raise TripFullError("开始规划后不能加入新成员")
         previous_request = mock_repository.get_join_request(trip.id, user.id)
         if previous_request is not None:
             mock_repository.save_join_request(trip.id, user.id, user.nickname, "pending")

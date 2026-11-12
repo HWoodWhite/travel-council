@@ -1,5 +1,6 @@
 import os
 
 
-os.environ.setdefault("AUTH_DEV_MODE", "1")
-os.environ.setdefault("TRAVEL_COUNCIL_DB_PATH", ":memory:")
+os.environ["AUTH_DEV_MODE"] = "1"
+# Tests must never write to a developer's configured database.
+os.environ["TRAVEL_COUNCIL_DB_PATH"] = ":memory:"

@@ -1,6 +1,6 @@
 # 智游plan 数据字典（按当前代码核对）
 
-> 核对基线：2026-11-11。第一部分是当前 API/Pydantic 契约，第二部分是 SQLite 实际表结构。原型中的未来字段只有进入代码后才能列为正式契约。
+> 前四节保留 2026-11-11 基线；2026-11-12 C 业务扩展见第 5 节，覆盖旧的“计划未持久化/反馈未实现”描述。最终字段以 schemas 和 Swagger 为准。
 
 ## 1. API 模型
 
@@ -245,3 +245,26 @@ Agent 运行状态允许 `pending`、`running`、`waiting_for_organizer`、`comp
 5. 回收站超期清理发生在读取回收站时，不是定时任务。
 6. 当前计划、反馈、决策和版本历史没有持久化结构；实现后必须先补充表设计与 API 契约。
 7. `prototype.html` 中的节点详情、反馈汇总、锁定终版和人工编辑字段不是现有后端数据模型的一部分。
+
+## 5. C 业务扩展（2026-11-12）
+
+新增 `trip_business_state` 表：`trip_id TEXT PRIMARY KEY`，`payload TEXT NOT NULL`。JSON 对应 `schemas/business.py::BusinessState`，和 Trip 状态在同一事务写入。A 可在保持事务语义的前提下拆表并迁移数据。
+
+| 数据 | 含义 |
+|---|---|
+| plans | 已发布完整计划列表，最多 3 个 AI 版本 |
+| feedback | `version:user_id` 键，每成员每版本一条；含 plan_id、decision、content、node_id、updated_at |
+| runs | StoredRun 字典；持久化幂等键、目标版本、前状态、重试次数和校验问题 |
+| active_run_id | 当前运行任务，同一旅行最多一个 |
+| decisions | 协商问题、原文、解读、revision、状态 |
+| confirmation | 确认人、计划、时间、direct_lock 和 unanimous |
+| manual_revision | 手工修订计数，与 AI version 分开 |
+| manual_history | 每次手工修改前的完整计划快照；没有公开读取/回滚接口 |
+
+新增 RunRequest、RunView、ConfirmPlan、ManualPlanUpdate、ConsensusRequest、ConfirmDecision，详见 [请求示例](C_BACKEND_HANDOFF.md)。RunView 不暴露 request_id、fingerprint、原始个人需求等内部数据。
+
+PlanResponse 新增 manual_revision（默认 0），TimelineNode 新增可空 poi_id；原有计划字段兼容。费用统一按人均、同一币种表达，禁止 NaN/Infinity。PreferencePayload 可用时间须为当地 `YYYY-MM-DD HH:mm`，结束晚于开始；FeedbackPayload 在 needs_changes 时要求非空文字。
+
+验证事实模型定义在 schemas/validation.py。PlaceFacts 记录按日期营业窗口，LegFacts 记录节点间交通和步行分钟数。该事实输入来自服务端 A/B 适配器，不接受手工编辑客户端提交的“已验证”标记。
+
+原始成员需求继续仅通过 preferences/me 对本人开放；反馈及任务返回不会直接包含其他成员的原始需求。旧 demo-trip 的计划/AgentRunContext 仍保留内存路径，真实旅行改走 BusinessStore。

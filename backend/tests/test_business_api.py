@@ -1,0 +1,316 @@
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
+from threading import Event
+from uuid import uuid4
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.main import app
+from app.repositories import sqlite_repository
+from app.schemas import Plan, PlanDay, TimelineNode
+from app.schemas.business import DecisionQuestion, RunRequest
+from app.services.business_service import BusinessError, business_service
+
+client = TestClient(app)
+
+
+class TestPlanner:
+    __test__ = False
+    name = "test-only"
+
+    def generate(self, context):
+        return Plan(
+            id="provider-id", trip_id=context.trip.id, version=context.target_version,
+            name=f"路线 V{context.target_version}", score=80, estimated_cost_per_member=100,
+            pace="balanced", summary="测试数据",
+            days=[PlanDay(day=1, city="广州", theme="休闲", nodes=[
+                TimelineNode(id="n1", type="poi", poi_id="museum", city="广州", title="博物馆",
+                             start_time="10:00", end_time="11:00", estimated_cost=100, description="参观"),
+            ])],
+        )
+
+    def repair(self, context, plan, issues):
+        return plan
+
+    def interpret(self, question, content):
+        return "已解读：" + content
+
+
+@pytest.fixture(autouse=True)
+def provider(monkeypatch):
+    planner = TestPlanner()
+    monkeypatch.setattr(business_service, "provider", planner)
+    return planner
+
+
+def login():
+    response = client.post("/api/auth/wechat", json={"code": "test", "device_id": str(uuid4())})
+    assert response.status_code == 200
+    data = response.json()
+    return {"Authorization": "Bearer " + data["access_token"]}, sqlite_repository.get_user(data["user"]["id"])
+
+
+def room(members=1, submitted=True):
+    headers, user = login()
+    response = client.post("/api/trips", headers=headers, json={
+        "title": "业务测试", "start_date": "2099-01-01", "start_time": "09:00",
+        "end_date": "2099-01-01", "end_time": "18:00", "cities": ["广州"],
+    })
+    assert response.status_code == 201
+    trip = response.json()
+    people = [(headers, user)]
+    for _ in range(members - 1):
+        member_headers, member = login()
+        assert client.post("/api/trips/join", headers=member_headers, json={
+            "invite_code": trip["invite_code"], "nickname": "成员",
+        }).status_code == 200
+        people.append((member_headers, member))
+    if submitted:
+        for h, _ in people:
+            assert client.put(f"/api/trips/{trip['id']}/preferences/me", headers=h, json={
+                "budget": 500, "pace": "balanced", "submitted": True,
+            }).status_code == 200
+    return trip, people
+
+
+def start(trip, headers, version=0):
+    route = "planning-runs" if version == 0 else "revise"
+    response = client.post(f"/api/trips/{trip['id']}/{route}", headers=headers, json={
+        "request_id": str(uuid4()), "expected_version": version,
+    })
+    assert response.status_code == 202, response.text
+    run = client.get(f"/api/trips/{trip['id']}/planning-runs/{response.json()['id']}", headers=headers)
+    assert run.status_code == 200
+    return run.json()
+
+
+def plan_for(trip, headers):
+    response = client.get(f"/api/trips/{trip['id']}/plans", headers=headers)
+    assert response.status_code == 200
+    return response.json()["plan"]
+
+
+def feedback(trip, headers, plan, decision="accept", content=None):
+    return client.post(f"/api/trips/{trip['id']}/feedback", headers=headers,
+                       json={"plan_id": plan["id"], "decision": decision, "content": content})
+
+
+def test_full_v1_v2_v3_confirm_and_manual_flow():
+    trip, people = room(2)
+    (owner_h, owner), (member_h, member) = people
+    base = f"/api/trips/{trip['id']}"
+    for version in range(1, 4):
+        run = start(trip, owner_h, version - 1)
+        assert run["status"] == "completed", run
+        plan = plan_for(trip, owner_h)
+        assert plan["version"] == version
+        assert client.get(base + "/feedback", headers=owner_h).status_code == 409
+        assert client.get(base + "/feedback", headers=member_h).status_code == 403
+        assert feedback(trip, member_h, plan, "needs_changes", "下午轻松一点").status_code == 200
+        assert feedback(trip, owner_h, plan).status_code == 200
+        overview = client.get(base + "/feedback", headers=owner_h)
+        assert len(overview.json()["feedback"]) == 2
+    assert client.get(base, headers=owner_h).json()["status"] == "manual_resolution"
+    assert client.post(base + "/revise", headers=owner_h, json={"request_id": str(uuid4()), "expected_version": 3}).status_code == 409
+    assert client.post(base + "/confirm", headers=owner_h, json={"plan_id": plan["id"]}).status_code == 409
+    assert client.post(base + "/confirm", headers=owner_h, json={"plan_id": plan["id"], "direct_lock": True}).status_code == 409
+    confirmed = client.post(base + "/confirm", headers=owner_h, json={
+        "plan_id": plan["id"], "direct_lock": True, "acknowledged": True,
+    })
+    assert confirmed.status_code == 200
+    assert confirmed.json()["unanimous"] is False
+    assert feedback(trip, owner_h, plan).status_code == 409
+    plan["days"][0]["nodes"][0]["end_time"] = "11:30"
+    body = {"plan_id": plan["id"], "expected_manual_revision": 0, "plan": plan}
+    assert client.put(base + "/plans/current", headers=member_h, json=body).status_code == 403
+    changed = client.put(base + "/plans/current", headers=owner_h, json=body)
+    assert changed.status_code == 200, changed.text
+    assert changed.json()["manual_revision"] == 1
+    assert changed.json()["plan"]["version"] == 3
+    assert client.put(base + "/plans/current", headers=owner_h, json=body).status_code == 409
+    body["expected_manual_revision"] = 1
+    body["plan"]["days"][0]["nodes"][0]["end_time"] = "09:00"
+    assert client.put(base + "/plans/current", headers=owner_h, json=body).status_code == 422
+    assert plan_for(trip, owner_h)["days"][0]["nodes"][0]["end_time"] == "11:30"
+    assert len(client.get(base + "/plans/versions", headers=owner_h).json()["versions"]) == 3
+
+
+def test_feedback_privacy_node_validation_and_version_isolation():
+    trip, [(headers, user)] = room()
+    base = f"/api/trips/{trip['id']}"
+    outsider, _ = login()
+    assert client.get(base + "/decisions").status_code == 401
+    assert client.get(base + "/decisions", headers=outsider).status_code == 403
+    assert client.get(base + "/plans", headers=outsider).status_code == 403
+    assert client.get("/api/trips/absent/decisions", headers=headers).status_code == 404
+    assert start(trip, headers)["status"] == "completed"
+    v1 = plan_for(trip, headers)
+    assert feedback(trip, headers, v1, "needs_changes", "  ").status_code == 422
+    assert client.post(base + "/feedback", headers=headers, json={
+        "plan_id": v1["id"], "decision": "accept", "node_id": "foreign-node",
+    }).status_code == 422
+    assert feedback(trip, headers, v1, "needs_changes", "调整").status_code == 200
+    assert start(trip, headers, 1)["status"] == "completed"
+    assert feedback(trip, headers, v1).status_code == 409
+    assert client.get(base + "/feedback/me", headers=headers).json() is None
+    assert client.get(base + "/feedback", headers=headers).status_code == 409
+    assert client.get(base + "/feedback?version=1", headers=headers).status_code == 200
+
+
+def test_pending_preferences_and_frozen_membership():
+    trip, [(headers, user)] = room(submitted=False)
+    base = f"/api/trips/{trip['id']}"
+    body = {"request_id": str(uuid4())}
+    assert client.post(base + "/planning-runs", headers=headers, json=body).status_code == 409
+    body["force"] = True
+    assert client.post(base + "/planning-runs", headers=headers, json=body).status_code == 202
+    assert client.put(base + "/preferences/me", headers=headers, json={"submitted": False}).status_code == 409
+    other, _ = login()
+    assert client.post("/api/trips/join", headers=other, json={"invite_code": trip["invite_code"], "nickname": "晚到"}).status_code == 409
+    assert client.post(base + "/dissolve", headers=headers).status_code == 200
+    assert client.post(base + "/planning-runs", headers=headers, json={"request_id": str(uuid4())}).status_code == 409
+    assert client.post("/api/trips/join", headers=other, json={"invite_code": trip["invite_code"], "nickname": "晚到"}).status_code == 409
+
+
+def test_idempotency_and_concurrent_start():
+    trip, [(headers, user)] = room()
+    payload = RunRequest(request_id=str(uuid4()))
+    def create():
+        return business_service.start_run(trip["id"], user, payload)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        runs = list(pool.map(lambda _: create(), range(4)))
+    assert len({r.id for r in runs}) == 1
+    with pytest.raises(BusinessError) as error:
+        business_service.start_run(trip["id"], user, RunRequest(request_id=str(uuid4())))
+    assert error.value.detail["code"] == "run_in_progress"
+    business_service.execute_run(trip["id"], runs[0].id)
+    business_service.execute_run(trip["id"], runs[0].id)
+    assert len(business_service.list_versions(trip["id"], user)["versions"]) == 1
+    assert create().id == runs[0].id
+    with pytest.raises(BusinessError) as error:
+        business_service.start_run(trip["id"], user, payload.model_copy(update={"force": True}))
+    assert error.value.detail["code"] == "idempotency_conflict"
+
+
+def test_dissolve_discards_late_worker_result(monkeypatch, provider):
+    trip, [(headers, user)] = room()
+    started, release = Event(), Event()
+    original = provider.generate
+    def slow(context):
+        started.set()
+        assert release.wait(10)
+        return original(context)
+    monkeypatch.setattr(provider, "generate", slow)
+    run = business_service.start_run(trip["id"], user, RunRequest(request_id=str(uuid4())))
+    with ThreadPoolExecutor() as pool:
+        future = pool.submit(business_service.execute_run, trip["id"], run.id)
+        try:
+            assert started.wait(10)
+            assert client.post(f"/api/trips/{trip['id']}/dissolve", headers=headers).status_code == 200
+        finally:
+            release.set()
+        future.result(timeout=10)
+    assert business_service.get_run(trip["id"], run.id, user).status == "cancelled"
+    assert business_service.list_versions(trip["id"], user)["versions"] == []
+    assert client.get(f"/api/trips/{trip['id']}", headers=headers).json()["status"] == "dissolved"
+
+
+def test_two_internal_repairs_do_not_publish_failed_plan(monkeypatch, provider):
+    trip, [(headers, user)] = room()
+    original = provider.generate
+    def invalid(context):
+        plan = original(context)
+        plan.days[0].nodes[0].end_time = "99:99"
+        return plan
+    monkeypatch.setattr(provider, "generate", invalid)
+    run = start(trip, headers)
+    assert run["status"] == "failed"
+    assert run["retry_count"] == 2
+    assert any(i["code"] == "invalid_time_format" for i in run["validation_issues"])
+    assert business_service.list_versions(trip["id"], user)["versions"] == []
+    assert client.get(f"/api/trips/{trip['id']}", headers=headers).json()["status"] == "collecting"
+    monkeypatch.setattr(provider, "generate", original)
+    assert start(trip, headers)["status"] == "completed"
+
+
+def test_decision_consensus_interpret_confirm_resume(monkeypatch, provider):
+    trip, [(headers, user)] = room()
+    original = provider.generate
+    def needs_decision(context):
+        if not context.decisions:
+            return [DecisionQuestion(question="上午去哪？", options=["博物馆", "公园"])]
+        assert all(d.status == "confirmed" for d in context.decisions)
+        return original(context)
+    monkeypatch.setattr(provider, "generate", needs_decision)
+    base = f"/api/trips/{trip['id']}"
+    assert start(trip, headers)["status"] == "waiting_for_organizer"
+    decision = client.get(base + "/decisions", headers=headers).json()[0]
+    path = base + f"/decisions/{decision['id']}"
+    assert client.post(path + "/confirm", headers=headers, json={"expected_revision": 1, "acknowledged": True}).status_code == 409
+    response = client.post(path + "/consensus", headers=headers, json={
+        "request_id": str(uuid4()), "expected_revision": 0, "content": "大家同意博物馆",
+    })
+    assert response.status_code == 202
+    decision = client.get(base + "/decisions", headers=headers).json()[0]
+    assert decision["status"] == "interpreted"
+    assert client.post(path + "/confirm", headers=headers, json={"expected_revision": 1, "acknowledged": True}).status_code == 200
+    assert start(trip, headers)["status"] == "completed"
+
+
+def test_missing_provider_is_explicit_and_preserves_state(monkeypatch):
+    trip, [(headers, user)] = room()
+    monkeypatch.setattr(business_service, "provider", None)
+    response = client.post(f"/api/trips/{trip['id']}/planning-runs", headers=headers, json={"request_id": str(uuid4())})
+    assert response.status_code == 503
+    assert client.get(f"/api/trips/{trip['id']}", headers=headers).json()["status"] == "collecting"
+
+
+def test_expired_task_allows_retry_and_discards_old_result():
+    trip, [(headers, user)] = room()
+    old = business_service.start_run(trip["id"], user, RunRequest(request_id=str(uuid4())))
+    with business_service.store.transaction(trip["id"]) as (_, state):
+        state.runs[old.id].created_at -= timedelta(seconds=181)
+    assert business_service.get_run(trip["id"], old.id, user).status == "failed"
+    retry = business_service.start_run(trip["id"], user, RunRequest(request_id=str(uuid4())))
+    business_service.execute_run(trip["id"], old.id)
+    assert business_service.get_run(trip["id"], retry.id, user).status == "pending"
+    business_service.execute_run(trip["id"], retry.id)
+    assert business_service.get_run(trip["id"], retry.id, user).status == "completed"
+    assert len(business_service.list_versions(trip["id"], user)["versions"]) == 1
+
+
+def test_preplanning_manual_edit_and_member_confirmation_are_rejected():
+    trip, people = room(2)
+    (headers, user), (member_headers, _) = people
+    assert start(trip, headers)["status"] == "completed"
+    plan = plan_for(trip, headers)
+    base = f"/api/trips/{trip['id']}"
+    assert client.put(base + "/plans/current", headers=headers, json={
+        "plan_id": plan["id"], "expected_manual_revision": 0, "plan": plan,
+    }).status_code == 409
+    assert client.post(base + "/confirm", headers=member_headers, json={
+        "plan_id": plan["id"], "direct_lock": True, "acknowledged": True,
+    }).status_code == 403
+    assert client.post(base + "/revise", headers=member_headers, json={
+        "request_id": str(uuid4()), "expected_version": 1,
+    }).status_code == 403
+
+
+def test_documented_mock_template_smoke(monkeypatch):
+    from app.services.planning_port import LegacyMockProvider
+    monkeypatch.setattr(business_service, "provider", LegacyMockProvider())
+    headers, _ = login()
+    response = client.post("/api/trips", headers=headers, json={
+        "title": "四天模板联调", "start_date": "2099-01-01", "start_time": "08:00",
+        "end_date": "2099-01-04", "end_time": "23:59", "cities": ["广州", "佛山", "顺德"],
+    })
+    assert response.status_code == 201
+    trip = response.json()
+    assert client.put(f"/api/trips/{trip['id']}/preferences/me", headers=headers, json={
+        "budget": 5000, "pace": "balanced", "submitted": True,
+    }).status_code == 200
+    run = start(trip, headers)
+    assert run["status"] == "completed", run
+    assert run["provider"] == "mock-template"
+    assert "Mock" in plan_for(trip, headers)["warnings"][0]

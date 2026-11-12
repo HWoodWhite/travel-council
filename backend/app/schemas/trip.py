@@ -1,6 +1,6 @@
 from typing import List, Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 TripStatus = Literal[
@@ -48,11 +48,12 @@ class Trip(BaseModel):
 
 
 class TripCreate(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
     title: str = Field(min_length=1, max_length=30)
-    start_date: str
-    start_time: str
-    end_date: str
-    end_time: str
+    start_date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    start_time: str = Field(pattern=r"^\d{2}:\d{2}$")
+    end_date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    end_time: str = Field(pattern=r"^\d{2}:\d{2}$")
     cities: List[str] = Field(min_length=1, max_length=5)
     organizer_nickname: str = Field(default="我", min_length=1, max_length=20)
 
