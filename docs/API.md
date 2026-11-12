@@ -1,5 +1,21 @@
 # 智游plan API 文档（按当前代码核对）
 
+## A 增量：只读地点与交通目录
+
+以下接口要求原有 Bearer Token，返回字段模型见 `backend/app/schemas/catalog.py`，对接说明见 [A 模块交接](A_DATA_HANDOFF.md)。写入仅通过本地导入/采集 CLI，不提供公共写接口。
+
+| 方法 | 路径 | 返回 |
+|---|---|---|
+| GET | `/api/catalog/pois?city=广州&limit=100&offset=0` | `Poi[]`，城市可省略，limit 1–200 |
+| GET | `/api/catalog/pois?province=广东&keyword=丹霞&category=attraction` | 地区、名称关键词及类型组合过滤，可分页 |
+| GET | `/api/catalog/pois/{poi_id}` | `Poi`，不存在404 |
+| GET | `/api/catalog/routes?from_poi_id=...&to_poi_id=...&mode=walking` | `Route[]`，mode可省略；无记录返回空数组 |
+| GET | `/api/catalog/coverage` | 实际数量、地区分布、城市/坐标完整度及地图配置状态，不含Key |
+
+`sources` 包含来源URL、checked_on及字段核实说明。地点门票 `ticket_cny`、路线 `duration_minutes/walking_minutes/cost_cny` 为 null 时表示未知；`quality=estimated` 表示估算，不能展示为已经实测。所有费用为CNY人均，所有耗时为分钟，路线区分方向。前端不得把未知转换成0。
+
+全国官方名录的`city/address`也可能为null；`province/scenic_grade`提供地区及等级，`provider/provider_id`记录来源标识。地图可补`adcode/opening_hours_text`，营业原文不直接等于严格日期周历。路线的`observed_at`带时区，`service_date/departure_time`记录出发日期和指定时间，缓存须同时核对这些参数和交通方式。新的默认本机库含5347条官方记录及7条细化样本，不能只读取第一页作为全部结果。
+
 > 更新：2026-11-12。C 业务接口已实现；真实 AI、事实数据和前端联调待接入。详细示例见 [C 模块交接](C_BACKEND_HANDOFF.md)。
 
 ## 1. 基础约定

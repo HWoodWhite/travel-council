@@ -1,5 +1,26 @@
 # 智游plan 数据字典（按当前代码核对）
 
+## A 增量：目录、升级与快照
+
+沿用原有用户、旅行和 C 的业务 JSON。新增结构由 `backend/app/repositories/migrations.py` 管理：
+
+| 表/字段 | 用途和约束 |
+|---|---|
+| `schema_migrations(version, applied_at)` | 已完成扩展升级版本，version主键；一次事务应用全部待升级项 |
+| `catalog_pois(id, city, payload, updated_at)` | 稳定地点ID主键，完整Poi JSON；按city/id索引查询 |
+| `catalog_routes(from_poi_id, to_poi_id, mode, payload, updated_at)` | 起点/终点/方式复合主键；导入时在同一事务检查端点存在 |
+| `trip_business_state.revision` | 新增非空整数，默认0；存储修订号，与AI版本/人工修订号分开 |
+| `planning_input_snapshots(trip_id, run_id, request_id, payload)` | `(trip_id,run_id)`主键及`(trip_id,request_id)`唯一约束；不可变输入快照，仅服务端读取 |
+| `catalog_pois.province/category` | 升级3新增检索列与索引，旧记录回填；官方未知城市在JSON中为null，索引列用空串表示未知 |
+
+快照保留旅行、正式需求、上一版计划及对应反馈、协商、基础/目标版本、运行/请求ID和未提交成员ID。与运行记录、旅行状态一起提交；新worker使用快照，历史任务没有的快照不伪造回填。
+
+目录JSON字段以 `schemas/catalog.py` 为准：来源和核实日期必填；未知数值为null；开放窗口采用ISO星期1–7及日期例外，缺星期表示未知，空窗口表示关闭。周历和路线有维护有效期；每个地点带时区；当前事实适配只支持Asia/Shanghai。交通质量为verified/estimated/unknown，费用CNY人均，耗时分钟，坐标须与坐标系一起提供。
+
+完整说明与限制见 [A交接](A_DATA_HANDOFF.md)、[数据覆盖](A_DATA_COVERAGE.md)。
+
+官方数据包及资源哈希见 `backend/data/catalog/official_mct.manifest.json`。地点新增可空的省份、城市、地址、景区等级、供应商标识和营业原文；类别扩展hotel。路线新增供应商、带时区的查询时间及服务日期，仍按方向和方式保存最近缓存，不是历史票价数据库。政府目录来源与地名社区参考表的区别见 [数据源调研](A_DATA_SOURCES.md)。
+
 > 前四节保留 2026-11-11 基线；2026-11-12 C 业务扩展见第 5 节，覆盖旧的“计划未持久化/反馈未实现”描述。最终字段以 schemas 和 Swagger 为准。
 
 ## 1. API 模型

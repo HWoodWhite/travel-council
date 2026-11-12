@@ -5,7 +5,7 @@ from uuid import uuid4
 
 from ..repositories import sqlite_repository
 from ..repositories.business_store import BusinessStore
-from ..schemas import Plan, PlanResponse
+from ..schemas import Plan, PlanResponse, PreferenceRecord, Trip
 from ..schemas.business import (
     ConfirmationRecord, DecisionQuestion, DecisionRecord, FeedbackRecord,
     RunView, StoredRun, utc_now,
@@ -120,6 +120,16 @@ class BusinessService:
             return self._view(run)
 
     def _context(self, trip, state, run):
+        snapshot = self.store.get_input_snapshot(trip.id, run.id)
+        if snapshot is not None:
+            return PlanningInput(
+                trip=Trip.model_validate(snapshot["trip"]), target_version=run.target_version,
+                preferences=[PreferenceRecord.model_validate(p) for p in snapshot["preferences"]],
+                previous_plan=Plan.model_validate(snapshot["previous_plan"]) if snapshot["previous_plan"] else None,
+                feedback=[FeedbackRecord.model_validate(f) for f in snapshot["feedback"]],
+                decisions=[DecisionRecord.model_validate(d) for d in snapshot["decisions"]],
+            )
+        # Pre-upgrade tasks have no trustworthy historical input snapshot.
         return PlanningInput(
             trip=trip.model_copy(deep=True), target_version=run.target_version,
             preferences=self._preferences(trip),

@@ -1,0 +1,55 @@
+"""Local facts adapter for C, and candidate/transport lookup for B."""
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
+
+from ..repositories import sqlite_repository
+from ..repositories.catalog_repository import CatalogRepository
+from ..schemas.validation import LegFacts, PlaceFacts, ValidationFacts
+
+
+class CatalogService:
+    def __init__(self, repository):
+        self.catalog = CatalogRepository(repository)
+
+    def facts_for_plan(self, trip, plan):
+        facts = ValidationFacts()
+        first_day = date.fromisoformat(trip.start_date)
+        today = datetime.now(ZoneInfo("Asia/Shanghai")).date()
+        for day in plan.days:
+            actual_day = first_day + timedelta(days=day.day - 1)
+            previous = None
+            for node in day.nodes:
+                poi = self.catalog.get_poi(node.poi_id) if node.poi_id else None
+                # Don't attach one city's evidence to another city's node.
+                if poi and poi.city == node.city and poi.timezone == "Asia/Shanghai":
+                    rule = poi.opening
+                    if rule and rule.valid_from <= today <= rule.valid_until and rule.valid_from <= actual_day <= rule.valid_until:
+                        windows = rule.exceptions.get(actual_day, rule.weekly.get(actual_day.isoweekday()))
+                        if windows is not None:
+                            # C's PlaceFacts supports opening windows only;
+                            # last_entry remains separate catalog metadata.
+                            place = facts.places.setdefault(poi.id, PlaceFacts())
+                            place.opening_hours[actual_day.isoformat()] = windows
+                    if poi.walking_minutes is not None and rule and rule.valid_from <= actual_day <= rule.valid_until and rule.valid_from <= today <= rule.valid_until:
+                        facts.node_walking_minutes[node.id] = poi.walking_minutes
+                if previous and previous.poi_id and node.poi_id:
+                    previous_poi = self.catalog.get_poi(previous.poi_id)
+                    if (not poi or not previous_poi or poi.city != node.city or previous_poi.city != previous.city
+                            or poi.timezone != "Asia/Shanghai" or previous_poi.timezone != "Asia/Shanghai"):
+                        previous = node
+                        continue
+                    routes = self.catalog.get_routes(previous.poi_id, node.poi_id)
+                    # Plan has no transport-mode field. Only unambiguous,
+                    # verified evidence can be supplied to the Validator.
+                    candidates = [r for r in routes if r.quality == "verified"
+                                  and r.valid_from <= actual_day <= r.valid_until
+                                  and r.valid_from <= today <= r.valid_until]
+                    if len(routes) == 1 and len(candidates) == 1:
+                        route = candidates[0]
+                        facts.legs[f"{previous.id}->{node.id}"] = LegFacts(
+                            duration_minutes=route.duration_minutes, walking_minutes=route.walking_minutes)
+                previous = node
+        return facts
+
+
+catalog_service = CatalogService(sqlite_repository)

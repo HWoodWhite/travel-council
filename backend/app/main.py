@@ -4,9 +4,18 @@ from fastapi.staticfiles import StaticFiles
 from pathlib import Path
 from contextlib import asynccontextmanager
 from fastapi.responses import JSONResponse
+from dotenv import load_dotenv
 
-from .services.business_service import BusinessError, business_store
+# Read local configuration before constructing repository/provider singletons.
+# Explicit process variables (including test databases) always take precedence.
+load_dotenv(Path(__file__).resolve().parents[1] / ".env", override=False)
+
+from .services.business_service import BusinessError, business_service, business_store
 from .services.trip_service import TripNotFoundError
+from .services.catalog_service import catalog_service
+from .routers.catalog import router as catalog_router
+
+business_service.facts_provider = catalog_service.facts_for_plan
 
 
 @asynccontextmanager
@@ -65,3 +74,4 @@ app.include_router(preferences_router)
 app.include_router(plans_router)
 app.include_router(decisions_router)
 app.include_router(feedback_router)
+app.include_router(catalog_router)
