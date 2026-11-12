@@ -1,6 +1,6 @@
 # 数据源调研与实际接入
 
-核对日期：2026-11-12。本次区分已经执行的下载导入、已实现但待Key验收的接口，以及仅供参考的第三方方案。
+核对日期：2026-11-12。本次区分已经执行的下载导入、已用本机Key小范围验收的接口，以及仅供参考的第三方方案。实际联网结果见[真实接口验收记录](A_LIVE_TEST_REPORT.md)。
 
 ## 1. 已真实导入：文化和旅游部公开景区目录
 
@@ -27,7 +27,7 @@
 
 `region_names.json`来自[dataxiv/data-district的2025年民政数据整理副本](https://github.com/dataxiv/data-district/tree/main/民政部/2025)，保留来源文件SHA-256。它是**社区整理副本**，不是本项目直接下载的民政部正式全量版本，仅用于地名字符串校验，不证明现行行政区划或景点坐标。正式行政区划入口为[国家地名信息库](https://dmfw.mca.gov.cn/XzqhVersionPublish.html)。本次该入口的名称树接口返回502，未冒充已获取其全量数据。
 
-## 3. 已实现、待Key验收：高德Web服务
+## 3. 已实现、完成小范围真实验收：高德Web服务
 
 高德是地图服务商的正式接口，不是政府机关的景区名录。适合补充地点坐标、地址、营业原文和实时路线预测：
 
@@ -44,7 +44,7 @@
 
 官方文档：[地点搜索](https://lbs.amap.com/api/webservice/guide/api-advanced/search)、[地点详情2.0](https://lbs.amap.com/api/webservice/guide/api-advanced/newpoisearch)、[路径规划](https://lbs.amap.com/api/webservice/guide/api/direction)、[申请Key](https://lbs.amap.com/api/webservice/guide/create-project/get-key)。
 
-尚无团队Key，因此这部分使用模拟官方响应完成测试，没有声称真实账户已接通。铁路车票/余票、门票实时库存及全网餐饮价格不在当前接口覆盖范围；不能通过LLM或地图人均消费字段编造。
+本机配置Key后，实际通过地点检索、POI 2.0详情、步行、驾车及公交地铁查询，并验证缓存和持久化。样本是广州的三个地点，不代表全国覆盖、六类批量采集或所有账号权限均已验收；模拟响应测试继续覆盖异常与边界。铁路车票/余票、门票实时库存及全网餐饮价格不在当前接口覆盖范围；不能通过LLM或地图人均消费字段编造。
 
 ## 4. 类似项目怎么取得数据
 

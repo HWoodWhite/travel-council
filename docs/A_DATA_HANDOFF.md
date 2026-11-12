@@ -2,7 +2,7 @@
 
 本模块基于 C 的 `feat/c-business-api` 提交 `8f1e804` 开发，A 分支为 `feat/a-data-storage`。保留 C 的业务状态 JSON 和 `BusinessStore.transaction(trip_id)`，新增可重复升级、任务输入快照、地点/交通目录、导入查询及事实适配。代码不包含真实 AI；前端仍由 D 接入。
 
-现已实际联网下载并导入5347条文旅部景区目录，不再依赖7条细化样本作为唯一数据。已实现六类城市采集、详情补全、步行/公交/驾车及1小时路线缓存；这些地图调用需团队Key，目前尚未真实账户验收。详情见 [数据源调研](A_DATA_SOURCES.md)和[Key申请配置](A_MAP_SETUP.md)。
+现已实际联网下载并导入5347条文旅部景区目录，不再依赖7条细化样本作为唯一数据。已实现六类城市采集、详情补全、步行/公交/驾车及1小时路线缓存；本机Key已通过广州三个地点的小范围真实调用验收，六类批量采集仍待联调。详情见[真实接口验收](A_LIVE_TEST_REPORT.md)、[数据源调研](A_DATA_SOURCES.md)和[Key申请配置](A_MAP_SETUP.md)。
 
 ## 1. 完成内容
 
@@ -125,7 +125,7 @@ C 的 `BusinessService._context` 有一处必要适配：优先读取输入快�
 
 ## 6. 可选高德采集
 
-需要团队自己申请有相应服务权限的 Web 服务 Key，放在本机环境变量 `AMAP_WEB_SERVICE_KEY`。不把 Key 写进小程序或提交到 Git。接口按高德官方文档实现，本轮没有 Key，未做真实账户的外部调用验收。
+需要团队自己申请有相应服务权限的 Web 服务 Key，放在本机环境变量 `AMAP_WEB_SERVICE_KEY` 或 `backend/.env`。不把 Key 写进小程序或提交到 Git。2026-11-12本机Key已实际通过地点检索、POI详情及三种交通方式验收；其他组员仍需配置自己的环境并验证权限，结果见[真实接口验收](A_LIVE_TEST_REPORT.md)。
 
 ```bash
 # 在已设置本机 AMAP_WEB_SERVICE_KEY 的终端执行

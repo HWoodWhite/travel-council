@@ -51,9 +51,15 @@ backend/.venv/bin/python scripts/catalog.py import backend/data/catalog/guangfo_
 
 随后已实际联网执行 `backend/.venv/bin/python scripts/catalog.py sync-official`，成功获取5349条原始记录、去重为5347条并导入。默认本机库当前5354条目录记录、3条原有交通样本，升级版本1、2、3；官方快照中有3533条城市标签、0条坐标，缺失信息如实保留。抓取来源及哈希见数据manifest。源码和数据快照可提交，本机数据库和虚拟环境被Git忽略。
 
+## 真实Key及本机HTTP验收
+
+配置本机Key后，已实际执行地点检索、POI 2.0详情、步行、驾车、公交地铁、缓存及SQLite持久化，共10项检查通过。另在浏览器点击执行健康检查、开发登录、官方景区查询、创建旅行并读回，4组HTTP检查通过。使用独立的`.cache/map-verification.db`，不修改默认旅行库。完整结果、首次公交查询限制和复现命令见[A真实接口验收记录](A_LIVE_TEST_REPORT.md)。
+
+本轮重新执行`backend/.venv/bin/python -m pytest backend/tests -q --junitxml=.cache/backend-test-results.xml`，仍为74 passed、1 warning。自动测试与真实外部调用分别记录。
+
 ## 未验收与限制
 
-- 高德真实账户调用没有执行，需团队提供有服务权限的Key；测试使用MockTransport，不声称真实服务成功。
+- 真实地图验收只覆盖广州三个地点；六类城市批量采集、跨城市公交、指定未来日期和时间的外部调用仍待验证。MockTransport覆盖边界不等于这些场景已获真实账号支持。
 - 种子交通耗时是估算或未知，没有假装为实测。覆盖范围见数据说明。
 - 停止入场、预约余量、饮食、无障碍及连续步行规则仍需B/C/D结合产品继续核实或完善；A提供原始字段，不修改C的校验语义。
 - 未修改前端，本轮未执行H5/微信构建或真机联调。多人端到端验收由小组完成。
