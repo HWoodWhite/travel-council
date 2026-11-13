@@ -2,9 +2,9 @@
 
 全国官方景区目录不需要地图Key，已经真实下载并导入。坐标补全、餐饮/住宿搜索和公交/驾车路线需要你们自己的地图服务账号。以下选择当前已实现的高德Web服务。
 
-2026-11-12，本机已完成Key配置，实际通过三地六类受控采集、五个场馆详情及步行/驾车/公交地铁查询（含跨城公交）。结果和复现命令见[真实接口验收记录](A_LIVE_TEST_REPORT.md)。每位组员的权限仍以自己的控制台和实际请求为准。
+2026-11-12，本机已完成Key配置，实际通过三地六类受控采集、五个场馆详情及步行/驾车/公交地铁查询（含跨城公交）。结果和复现命令见[测试报告](A_TEST_REPORT.md)。每位组员的权限仍以自己的控制台和实际请求为准。
 
-一键复现与备份：`backend/.venv/bin/python scripts/check_a.py`默认离线、独立验收库；加`--online`进行三地六类采集，默认最多18次请求；`scripts/backup_db.py`创建本机库一致性备份。具体使用见[A完成清单](A_COMPLETION_CHECKLIST.md)。
+一键复现与备份：`backend/.venv/bin/python scripts/check_a.py`默认离线、独立验收库；加`--online`进行三地六类采集，默认最多18次请求；`scripts/backup_db.py`创建本机库一致性备份。交接和本地初始化见[交付指南](A_SUBMIT_GUIDE.md)。
 
 ## 1. 申请Key
 
@@ -85,25 +85,14 @@ backend/.venv/bin/python scripts/catalog.py enrich --poi-id '实际mct:ID' --ama
 
 这样保留原目录ID，补充坐标和营业原文。不会自动选择第一个同名搜索结果，也不会把地图的人均消费当门票。营业原文需按实际日期、假日及场馆公告核实后才能形成严格开放窗口。
 
-## 7. 组员接入
+## 7. B/C/D接入与预算
 
-B可使用`MapDataService(repository).refresh_city(...)`准备候选，使用`.route(...)`按实际行程查询与缓存；这些步骤放在规划worker中，不放进C的数据库事务。D通过现有只读目录接口看数据；C继续决定哪些预测可用于何种校验。不要直接把供应商Key传给小程序。
+B正式规划优先使用PlanningDataService.prepare_for_run，传C的context.run_id；外部请求放worker，不进数据库事务。D使用已认证目录查询，C决定预测数据的校验政策。完整约定见[A交付说明第4–8节](A_DELIVERY.md)。
 
-Windows把Python路径换为`backend\.venv\Scripts\python.exe`，其余CLI参数相同。更完整的接口与限制见[A交接](A_DATA_HANDOFF.md)和[数据源调研](A_DATA_SOURCES.md)。
-
-
-## 8. 统一供数和调用预算（2026-11-13）
-
-B优先使用PlanningDataService.prepare_for_run，传递C的context.run_id和冻结旅行范围内的请求；逐项处理歧义、缺失和失败，不能只取第一个结果。完整合同及代码见[A正式交付第4节](A_DELIVERY.md#4-b-的统一供数接口)。独立预览：
+默认项目预算为搜索每日100/月1000、LBS每日200/月5000、间隔0.55秒，仅共享同一数据库的调用统一计数，不是高德账单或账号费用封顶。查看项目尝试次数：
 
 ```bash
-backend/.venv/bin/python scripts/prepare_data.py prepare contracts/examples/planning-data-request.json --online --output .cache/planning-preview.json
 backend/.venv/bin/python scripts/prepare_data.py usage
-backend/.venv/bin/python scripts/check_planning_data.py --online
 ```
 
-先修改请求样例的日期。最后一条写独立验收库、最多18次尝试，验证两个库外地点、歧义、虚构景点、三种交通、周边、任务绑定及重连；供应商失败和缺失值保留在完整报告，不能把脚本检查通过当成预约/规划已经成功。
-
-默认项目预算（backend/.env.example）：搜索每日100/月1000，LBS每日200/月5000，全局间隔0.55秒，最小0.5秒；最多2次尝试，重试计预算。仅共享同一SQLite的调用统一计数，独立电脑或独立验收库不共享此预算；不是高德账号账单或费用封顶，不会自动充值/购买。账号额度及收费以控制台、[官方定价](https://lbs.amap.com/upgrade)和[流量说明](https://lbs.amap.com/api/webservice/guide/tools/flowlevel)为准，不将个人学习减免等同于长期免费。
-
-关键词非空缓存1小时、空结果5分钟，详情24小时，路线按方向/方式/服务日期/时间复用1小时，周边1小时。日期营业规则另有时效；同一任务相同请求的证据包不因缓存刷新而变化。需要重取证时显式增加revision。共享文件里不要保存Key或个人账号截图。
+不自动充值或购买。账号权限、免费额度、超量收费和许可要求以控制台、[官方定价](https://lbs.amap.com/upgrade)和[流量说明](https://lbs.amap.com/api/webservice/guide/tools/flowlevel)为准。Windows使用backend\.venv\Scripts\python.exe，其余CLI参数相同。

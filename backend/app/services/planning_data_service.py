@@ -167,12 +167,8 @@ class PlanningDataService:
                                   external_requests=(self.maps.client.request_count if self.maps.client else 0) - start_count)
 
     def _local_route(self, origin, destination, leg, default_date):
-        now = datetime.now(ZoneInfo("Asia/Shanghai"))
-        for route in self.catalog.get_routes(origin, destination, leg.mode):
-            age = (now - route.observed_at).total_seconds() if route.observed_at else None
-            if (age is not None and 0 <= age <= self.maps.ttl_seconds and route.service_date == (leg.service_date or default_date)
-                    and route.departure_time == leg.departure_time and route.valid_from <= now.date() <= route.valid_until):
-                return route
+        return self.maps.cached_route(origin, destination, mode=leg.mode,
+                                      service_date=(leg.service_date or default_date).isoformat(), departure_time=leg.departure_time)
 
     def prepare_for_run(self, trip_id, run_id, request):
         """B internal port. Requires C-created frozen task; repeat returns original evidence."""

@@ -139,3 +139,53 @@ def test_city_collection_reports_own_requests_and_rejects_empty_categories(repo)
     with pytest.raises(MapDataError, match="类别"):
         service.refresh_city("广州", categories=[])
     assert client.request_count == 2
+
+
+def test_new_detail_without_hours_does_not_renew_old_opening(repo):
+    from app.services.opening_service import opening_for_date
+    now = datetime.now(ZoneInfo("Asia/Shanghai"))
+    original = Poi(id="amap:B00000",name="地点",city="广州",opening_hours_text="周一至周日09:00-17:00",
+                   details_observed_at=now-timedelta(days=40),entrance_location=(113.3,23.1),coordinate_system="GCJ-02",
+                   longitude=113.3,latitude=23.1,ticket_cny=10,
+                   sources=[{"url":"https://example.com/source","checked_on":now.date(),"note":"测试来源"}])
+    CatalogRepository(repo).import_catalog(CatalogImport(pois=[original]))
+    client = AmapCatalogClient("test",transport=httpx.MockTransport(
+        lambda r:httpx.Response(200,json={"status":"1","pois":[poi_data()]})))
+    updated = MapDataService(repo,client).enrich_poi(original.id,original.id)
+    assert updated.opening_hours_text is None and updated.entrance_location is None
+    assert opening_for_date(updated,now.date()).status == "unknown"
+    assert updated.ticket_cny == 10
+
+
+def test_route_cache_is_invalidated_when_navigation_point_changes(repo):
+    calls = []
+    def handler(request):
+        calls.append(request)
+        if request.url.path.endswith("place/text"):
+            return httpx.Response(200,json={"status":"1","pois":[poi_data(0),poi_data(1)]})
+        return httpx.Response(200,json={"status":"1","route":{"paths":[{"duration":"600","distance":"1000"}]}})
+    client = AmapCatalogClient("test",transport=httpx.MockTransport(handler))
+    service = MapDataService(repo,client)
+    service.catalog.import_catalog(CatalogImport(pois=client.search_pois("广州","地点")))
+    service.route("amap:B00000","amap:B00001")
+    destination = service.catalog.get_poi("amap:B00001").model_copy(update={"entrance_location":(113.31,23.11)})
+    service.catalog.import_catalog(CatalogImport(pois=[destination]))
+    before = len(calls)
+    assert service.cached_route("amap:B00000","amap:B00001") is None and len(calls) == before
+    updated = service.route("amap:B00000","amap:B00001")
+    assert len(calls) == before+1 and updated.destination_location_used == (113.31,23.11)
+
+
+def test_enrichment_rejects_conflicting_reviewed_link_before_writing(repo):
+    from app.repositories.planning_data_repository import PlanningDataRepository
+    source = {"url":"https://example.com/review","checked_on":"2026-11-13","note":"测试来源"}
+    places = [Poi(id=i,name=i,city="广州",address="保留地址",sources=[source]) for i in ("canonical:a","canonical:b")]
+    catalog = CatalogRepository(repo)
+    catalog.import_catalog(CatalogImport(pois=places))
+    PlanningDataRepository(repo).link("amap:B00000",places[0].id)
+    client = AmapCatalogClient("test",transport=httpx.MockTransport(
+        lambda r:httpx.Response(200,json={"status":"1","pois":[poi_data()]})))
+    with pytest.raises(MapDataError) as failure:
+        MapDataService(repo,client).enrich_poi(places[1].id,"B00000")
+    assert failure.value.code == "invalid_selection" and client.request_count == 0
+    assert catalog.get_poi(places[1].id) == places[1]

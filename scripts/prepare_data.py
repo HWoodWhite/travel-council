@@ -23,6 +23,7 @@ def main():
     prepare.add_argument("--run-id")
     prepare.add_argument("--output", type=Path)
     commands.add_parser("usage")
+    commands.add_parser("schema", help="从当前Python模型导出供数JSON Schema，不联网、不打开数据库")
     link = commands.add_parser("link", help="维护人员已核对相同场馆后建立别名关系，不删除原记录")
     link.add_argument("--alias", required=True)
     link.add_argument("--canonical", required=True)
@@ -41,6 +42,10 @@ def main():
     nearby.add_argument("--radius", type=int, default=500)
     nearby.add_argument("--online", action="store_true")
     args = parser.parse_args()
+    if args.command == "schema":
+        from app.schemas.planning_data import PlanningDataBundle
+        print(json.dumps(PlanningDataBundle.model_json_schema(), ensure_ascii=False, indent=2))
+        return 0
     if args.database:
         os.environ["TRAVEL_COUNCIL_DB_PATH"] = str(args.database)
     from dotenv import load_dotenv

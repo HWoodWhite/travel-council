@@ -1,15 +1,15 @@
 # A部分直接交付指南
 
-本指南面向提交者和接收代码的组员。仓库为 `ljllynn126/travel-council`，A分支为 `feat/a-data-storage`。A实现提交包含 `ffc55af`；本指南是后续补充文档。完整技术说明见 [A_DELIVERY](A_DELIVERY.md)。
+本指南面向提交者和接收代码的组员。仓库为 `ljllynn126/travel-council`，A分支为 `feat/a-data-storage`。本分支已包含A实现及后续清理修正；以GitHub Desktop的History和实际PR为准。完整技术说明见 [A_DELIVERY](A_DELIVERY.md)。
 
 ## 1. 先把分支上传，组员才看得到
 
-本地代码已经提交。GitHub Desktop显示“No local changes / 没有本地更改”是正常结果，不需要重新复制代码或再次创建提交。本机工具没有可用的GitHub登录凭据，尚未替你上传。
+本地代码已经提交。GitHub Desktop显示“No local changes / 没有本地更改”是正常结果，不需要重新复制代码或再次创建提交。已经上传过的分支有后续修正时点击Push origin；已有PR会随分支更新，不需要重新创建。
 
 1. 打开GitHub Desktop，左上角Current Repository选 `travel-council`。
 2. 如果列表中没有这个仓库，选File → Add Local Repository，选择已有目录 `/Users/he/Documents/GitHub/travel-council`，再Add Repository。不要重新创建空仓库。
 3. 顶部Current Branch选 `feat/a-data-storage`。
-4. History里应能看到A实现提交 `ffc55af` 及后续交付文档提交。
+4. History里可看到A实现、交付文档及最新修正；确认Current Branch仍是A分支。
 5. 点击Publish branch；如果分支已经上传过，点击Push origin。等待上传结束。
 6. 若提示登录，在Desktop的Settings/Accounts中登录你自己的GitHub账号，完成浏览器授权后再试。
 7. 若提示没有写入权限或要求创建fork，请仓库管理员检查你是否已被加入Collaborators且已接受邀请；先按小组共同仓库的方式解决权限。
@@ -29,18 +29,30 @@ Desktop上传/PR步骤参考[GitHub官方说明](https://docs.github.com/en/desk
 2. `compare` 选 `feat/a-data-storage`。
 3. `base` 默认选 `main`。本PR依赖C的 [PR #1](https://github.com/ljllynn126/travel-council/pull/1)，如果C尚未合并，比较中暂时包含C基线是预期现象，应写明依赖并保留草稿。
 4. 标题填写：`feat(A): complete planning data preparation and durable storage`。
-5. 描述复制 [A_PR_DESCRIPTION.md](A_PR_DESCRIPTION.md) 中“PR正文”部分；“可自行发送的群消息”不必贴进PR正文。
+5. 描述可复制下方“PR正文”；已创建PR时更新原描述即可。
 6. 点Create pull request旁的下拉箭头，选择Create draft pull request，创建草稿。
 7. 复制新PR的网址。不要把C的PR #1当成你新建的PR链接，不预设你的PR编号。
 8. 发给C审查。C尚未合入时，也可由C将本草稿的比较基线临时改为 `feat/c-business-api`，只看A增量；最终合并目标需再确认回main。
 
 请C先确认自己的PR合入方式：保留原提交的merge后，A与main的差异通常自然收敛；若C使用squash/rebase，需将A增量迁到新的main基线，避免重复包含C实现。这部分由C或熟悉Git的成员协助处理。A可以先发布、建草稿和交接，不需要为此暂停代码审查。此阶段不点击Merge pull request，不强制推送或覆盖main。
 
+### PR正文
+
+```text
+提供有来源的地点与交通数据，并统一处理歧义、缺失和供应商失败。B可在C任务内调用PlanningDataService.prepare_for_run，取得地点、日期营业、分段交通和不可变证据包。未知不补0，地图估算不当作已核实事实。
+
+交付5347条官方目录及资源哈希、筛选分页、按需高德查询、实体关联、字段时效、缓存预算、输入快照、事务修订号、数据库升级1–5及一致备份。本次精简将A文档收拢为4份，静态Schema改为按模型生成；修复了缺营业字段错误续期、导航坐标变化后缓存未失效，以及冲突关联被拒绝前可能覆盖地点三处问题。
+
+当前后端108项回归通过；此前目录离线6项、供数离线4项/真实联网7项通过，历史失败保留在docs/A_TEST_REPORT.md。本次修正另已跑离线回归，未重复调用高德。真实模型、小程序和多人流程仍待共同联调。
+
+依赖C的8f1e804/PR #1，请确认合入方式及A的基线。B看docs/A_DELIVERY.md第4–5节，C第6节，D第7节。C默认事实校验仍读目录，尚不自动消费冻结包，地图估算策略需共同确认。Key、个人数据库及本机报告不提交。
+```
+
 ## 3. 复制这段群消息
 
 先上传并创建PR，再把最后的占位内容换成你新建PR的实际链接：
 
-> A部分的数据与持久化开发已完成本机验收，已上传到feat/a-data-storage。包含官方景区目录、按需高德查询、地点消歧、日期营业判断、分段交通、缺失/失败状态、缓存预算、任务证据及数据库升级/备份。后端105项测试、目录离线6项、供数离线4项/真实联网7项检查通过；缺少可靠票价、假日规则或预约信息时会明确返回未知或阻塞，不编造。
+> A部分的数据与持久化开发已完成本机验收，已上传到feat/a-data-storage。包含官方景区目录、按需高德查询、地点消歧、日期营业判断、分段交通、缺失/失败状态、缓存预算、任务证据及数据库升级/备份。后端108项测试、目录离线6项、供数离线4项/此前真实联网7项检查通过；缺少可靠票价、假日规则或预约信息时会明确返回未知或阻塞，不编造。
 >
 > 代码：https://github.com/ljllynn126/travel-council/tree/feat/a-data-storage
 >
@@ -100,7 +112,7 @@ backend/.venv/bin/python scripts/check_planning_data.py
 backend/.venv/bin/python -m pytest backend/tests -q
 ```
 
-预期分别为目录6项通过、离线供数4项通过、后端105项通过（有1项依赖弃用提示）。默认写独立.cache验收库，不修改已有旅行库，不需要高德Key。验收报告在各自电脑的.cache下生成，不会从Git下载。
+预期分别为目录6项通过、离线供数4项通过、后端108项通过（有1项依赖弃用提示）。默认写独立.cache验收库，不修改已有旅行库，不需要高德Key。验收报告在各自电脑的.cache下生成，不会从Git下载。
 
 ## 6. 实时地图和正式开发库
 

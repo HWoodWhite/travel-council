@@ -1,6 +1,6 @@
 # GitHub Desktop协作流程
 
-每个人在自己的功能分支开发，通过Pull Request让组员审查后合入main。当前A的分支为`feat/a-data-storage`，依赖C的`8f1e804`；A具体状态、数据与提交步骤见[A完成清单](A_COMPLETION_CHECKLIST.md)。
+每个人在自己的功能分支开发，通过Pull Request让组员审查后合入main。当前A的分支为`feat/a-data-storage`，依赖C的`8f1e804`；A具体状态、数据与提交步骤见[A交付与接入](A_SUBMIT_GUIDE.md)。
 
 ## 日常开发
 
@@ -26,4 +26,4 @@
 - 新增可空字段、未知数据和失败处理已告诉使用方。
 - 业务集成后共同验证关键流程，按各模块归属修复问题。
 
-A的可直接使用PR文字与群消息草稿在[A_PR_DESCRIPTION](A_PR_DESCRIPTION.md)，尚未代发。
+A的可直接使用PR文字与群消息草稿在[A交付指南](A_SUBMIT_GUIDE.md)，尚未代发。

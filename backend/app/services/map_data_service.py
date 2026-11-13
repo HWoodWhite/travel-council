@@ -120,6 +120,10 @@ class MapDataService:
         existing = self.catalog.get_poi(poi_id)
         if existing is None:
             raise MapDataError("待补全地点不存在")
+        provider_id = "amap:" + amap_id.removeprefix("amap:")
+        linked = self.data.canonical_id(provider_id)
+        if linked != provider_id and linked != existing.id:
+            raise MapDataError("该地图ID已关联其他地点，请先人工复核；未覆盖当前地点", code="invalid_selection")
         from ..schemas.catalog import Poi
         key = self.data.request_hash({"kind": "details-v1", "id": amap_id})
         cached = self.data.cache_get(key)
@@ -137,6 +141,9 @@ class MapDataService:
             "observed_at", "details_observed_at", "parent_poi_id", "entrance_location", "exit_location"
         ) if getattr(details, field) is not None}
         changes["aliases"] = list(dict.fromkeys(existing.aliases + details.aliases))
+        # Missing fields in a new detail response must not renew old observations.
+        for field in ("opening_hours_text", "entrance_location", "exit_location", "parent_poi_id"):
+            changes[field] = getattr(details, field)
         if not existing.city:
             changes["city"] = details.city
         if not existing.province:
@@ -147,22 +154,36 @@ class MapDataService:
         self.data.link(amap_id if amap_id.startswith("amap:") else "amap:" + amap_id, poi_id)
         return enriched
 
-    def route(self, origin_id, destination_id, *, mode="walking", service_date=None, departure_time=None, refresh=False):
+    def cached_route(self, origin_id, destination_id, *, mode="walking", service_date=None, departure_time=None):
+        """Read only; coordinates must still match the cached acquisition."""
         if mode not in {"walking", "driving", "transit"}:
             raise MapDataError("mode须为walking/driving/transit")
         now = datetime.now(ZoneInfo("Asia/Shanghai"))
         travel_date = datetime.strptime(service_date, "%Y-%m-%d").date() if service_date else now.date()
+        origin, destination = self.catalog.get_poi(origin_id), self.catalog.get_poi(destination_id)
+        if origin is None or destination is None:
+            raise MapDataError("起终点不存在")
+        origin_point = origin.exit_location or origin.entrance_location or (origin.longitude, origin.latitude)
+        destination_point = destination.entrance_location or (destination.longitude, destination.latitude)
         for cached in self.catalog.get_routes(origin_id, destination_id, mode):
             age = (now - cached.observed_at).total_seconds() if cached.observed_at else None
-            if (not refresh and cached.provider == "amap" and age is not None and 0 <= age <= self.ttl_seconds
+            if (cached.provider == "amap" and age is not None and 0 <= age <= self.ttl_seconds
                     and cached.service_date == travel_date and cached.departure_time == departure_time
+                    and cached.origin_location_used == origin_point and cached.destination_location_used == destination_point
                     and cached.valid_from <= now.date() <= cached.valid_until):
+                return cached
+        return None
+
+    def route(self, origin_id, destination_id, *, mode="walking", service_date=None, departure_time=None, refresh=False):
+        if not refresh:
+            cached = self.cached_route(origin_id, destination_id, mode=mode, service_date=service_date, departure_time=departure_time)
+            if cached is not None:
                 return cached
         origin, destination = self.catalog.get_poi(origin_id), self.catalog.get_poi(destination_id)
         if origin is None or destination is None:
             raise MapDataError("起终点不存在")
         route = self._client().route(origin, destination, mode=mode,
-                                     service_date=travel_date if service_date is not None else None, departure_time=departure_time)
+                                     service_date=service_date, departure_time=departure_time)
         self.catalog.import_catalog(CatalogImport(routes=[route]))
         return route
 

@@ -2,7 +2,7 @@
 
 ## A 增量：只读地点与交通目录
 
-以下接口要求原有 Bearer Token，返回字段模型见 `backend/app/schemas/catalog.py`，对接说明见 [A 模块交接](A_DATA_HANDOFF.md)。写入仅通过本地导入/采集 CLI，不提供公共写接口。
+以下接口要求原有 Bearer Token，返回字段模型见 `backend/app/schemas/catalog.py`，对接说明见 [A 模块交接](A_DELIVERY.md)。写入仅通过本地导入/采集 CLI，不提供公共写接口。
 
 省级地区标签统一为简称，“广东”与“广东省”查询得到相同结果；API返回规范简称。城市继续沿用项目标签“广州/佛山/顺德”，不自动把顺德并入佛山查询结果。未知城市、票价和开放信息保持null。
 
@@ -20,7 +20,7 @@
 
 全国官方名录的`city/address`也可能为null；`province/scenic_grade`提供地区及等级，`provider/provider_id`记录来源标识。地图可补`adcode/opening_hours_text`，营业原文不直接等于严格日期周历。路线的`observed_at`带时区，`service_date/departure_time`记录出发日期和指定时间，缓存须同时核对这些参数和交通方式。新的默认本机库含5347条官方记录及7条细化样本，不能只读取第一页作为全部结果。
 
-A另提供内部Python统一供数`PlanningDataService.prepare_for_run(trip_id,run_id,request)`，无需新增公共写接口。它可显式联网，返回候选、日期营业、交通方案/分段和逐项失败；机器合同为contracts/planning-data-v1.schema.json。公共目录查询全部不联网，路线列表可能包含旧观察，使用前须判断时效。供数、状态、预算、C事实适配限制见[A正式交付](A_DELIVERY.md)。
+A另提供内部Python统一供数`PlanningDataService.prepare_for_run(trip_id,run_id,request)`，无需新增公共写接口。它可显式联网，返回候选、日期营业、交通方案/分段和逐项失败；模型在schemas/planning_data.py，`scripts/prepare_data.py schema`可生成当前JSON Schema。公共目录查询全部不联网，路线列表可能包含旧观察，使用前须判断时效。供数、状态、预算、C事实适配限制见[A正式交付](A_DELIVERY.md)。
 
 > 更新：2026-11-13。C业务接口及A数据适配已实现；真实AI和前端联合验收待小组接入。详细示例见 [C 模块交接](C_BACKEND_HANDOFF.md)。
 
