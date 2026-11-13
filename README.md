@@ -1,6 +1,6 @@
 # 智游plan（Travel Council）
 
-A模块入口：[交付与接口](docs/A_DELIVERY.md)、[地图Key配置](docs/A_MAP_SETUP.md)、[测试与已知问题](docs/A_TEST_REPORT.md)、[提交及组员接入](docs/A_SUBMIT_GUIDE.md)。A分支feat/a-data-storage依赖C的8f1e804，后端108项回归通过；真实模型、正式页面和多人流程仍需全组集成。
+A模块入口：[交付与接口](docs/A_DELIVERY.md)、[地图Key配置](docs/A_MAP_SETUP.md)、[测试与已知问题](docs/A_TEST_REPORT.md)、[提交及组员接入](docs/A_SUBMIT_GUIDE.md)。A分支feat/a-data-storage依赖C的8f1e804，后端109项回归通过；真实模型、正式页面和多人流程仍需全组集成。
 
 面向 1–6 人、1–5 天、1–5 座城市短途旅行的微信小程序课程项目。
 

@@ -16,8 +16,7 @@ miniapp/.hbuilderx/
 
 # Backend
 backend/.venv/
-backend/__pycache__/
-backend/**/__pycache__/
+__pycache__/
 backend/.pytest_cache/
 backend/*.db
 backend/data/*.db

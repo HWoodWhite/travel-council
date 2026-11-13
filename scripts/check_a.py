@@ -100,7 +100,8 @@ def main():
         record("官方景区筛选", [{"name": p.name, "scenic_grade": p.scenic_grade} for p in places])
 
         if args.online:
-            client = AmapCatalogClient(os.getenv("AMAP_WEB_SERVICE_KEY"), max_requests=50)
+            # The advertised batch limit includes retries, not just successful pages.
+            client = AmapCatalogClient(os.getenv("AMAP_WEB_SERVICE_KEY"), max_requests=request_bound)
             service = MapDataService(repository, client)
             for city in cities:
                 request_start = client.request_count

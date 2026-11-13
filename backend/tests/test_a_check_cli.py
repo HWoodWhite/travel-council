@@ -50,3 +50,31 @@ def test_online_request_budget_is_rejected_before_opening_database(tmp_path):
                              "--online", "--max-pages", "3"], cwd=ROOT, text=True, capture_output=True, timeout=10)
     assert result.returncode == 2 and "请求上限超过50" in result.stderr
     assert not database.exists() and not report.exists()
+
+
+def test_city_check_budget_includes_transient_retry_attempts(tmp_path, monkeypatch):
+    import importlib.util
+    import httpx
+    import app.repositories
+    import app.services.amap_catalog as amap
+    spec = importlib.util.spec_from_file_location("a_budget_check",SCRIPT)
+    check = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(check)
+    database, report = tmp_path/'budget.db',tmp_path/'budget.json'
+    repo = SQLiteRepository(database)
+    monkeypatch.setattr(app.repositories,'sqlite_repository',repo)
+    monkeypatch.setenv('AMAP_WEB_SERVICE_KEY','test-only')
+    monkeypatch.setattr(sys,'argv',[str(SCRIPT),'--database',str(database),'--report',str(report),'--online','--cities','广州'])
+    attempts = []
+    def handler(request):
+        attempts.append(request)
+        if len(attempts)%2:
+            return httpx.Response(503)
+        return httpx.Response(200,json={'status':'1','pois':[{'id':'B001','name':'测试公园','cityname':'广州市',
+            'pname':'广东省','typecode':'110101','location':'113.3,23.1'}]})
+    real_client = amap.AmapCatalogClient
+    monkeypatch.setattr(amap,'AmapCatalogClient',lambda key,**kwargs:real_client(key,transport=httpx.MockTransport(handler),**kwargs))
+    assert check.main() == 1
+    result = json.loads(report.read_text())
+    assert result['external_requests'] == len(attempts) == 6
+    assert '预算' in result['error'] and not result['ok']

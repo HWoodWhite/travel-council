@@ -4,7 +4,7 @@
 
 2026-11-12，本机已完成Key配置，实际通过三地六类受控采集、五个场馆详情及步行/驾车/公交地铁查询（含跨城公交）。结果和复现命令见[测试报告](A_TEST_REPORT.md)。每位组员的权限仍以自己的控制台和实际请求为准。
 
-一键复现与备份：`backend/.venv/bin/python scripts/check_a.py`默认离线、独立验收库；加`--online`进行三地六类采集，默认最多18次请求；`scripts/backup_db.py`创建本机库一致性备份。交接和本地初始化见[交付指南](A_SUBMIT_GUIDE.md)。
+一键复现与备份：`backend/.venv/bin/python scripts/check_a.py`默认离线、独立验收库；加`--online`进行三地六类采集，默认最多18次请求尝试（包含重试，预算不足时报告未完成）；`scripts/backup_db.py`创建本机库一致性备份。交接和本地初始化见[交付指南](A_SUBMIT_GUIDE.md)。
 
 ## 1. 申请Key
 
