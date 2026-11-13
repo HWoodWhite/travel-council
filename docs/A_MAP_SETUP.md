@@ -1,98 +1,78 @@
-# 地图数据申请与配置：按步骤操作
+# 高德Web服务配置与运行说明
 
-全国官方景区目录不需要地图Key，已经真实下载并导入。坐标补全、餐饮/住宿搜索和公交/驾车路线需要你们自己的地图服务账号。以下选择当前已实现的高德Web服务。
+适用范围：后端地点检索、详情补全、周边及交通查询。数据服务契约见[A_DELIVERY](A_DELIVERY.md)，规划和前端接入见[A_INTEGRATION](A_INTEGRATION.md)。官方目录初始化和离线读取不依赖地图Key。
 
-2026-11-12，本机已完成Key配置，实际通过三地六类受控采集、五个场馆详情及步行/驾车/公交地铁查询（含跨城公交）。结果和复现命令见[测试报告](A_TEST_REPORT.md)。每位组员的权限仍以自己的控制台和实际请求为准。
+## 1. 服务依赖与凭据
 
-一键复现与备份：`backend/.venv/bin/python scripts/check_a.py`默认离线、独立验收库；加`--online`进行三地六类采集，默认最多18次请求尝试（包含重试，预算不足时报告未完成）；`scripts/backup_db.py`创建本机库一致性备份。交接和本地初始化见[交付指南](A_SUBMIT_GUIDE.md)。
+后端使用高德Web服务类型Key。应用及Key由项目账号按[官方申请说明](https://lbs.amap.com/api/webservice/guide/create-project/get-key)创建，服务平台选择“Web服务”；需要确认搜索、POI详情和路径规划权限。该Key不同于微信AppID或前端JS地图Key。
 
-## 1. 申请Key
-
-1. 打开[高德开放平台控制台](https://console.amap.com/)，注册或登录自己的开发者账号，按页面要求完成认证。
-2. 进入“应用管理”，创建新应用，例如“智游plan课程项目”。
-3. 在这个应用中添加Key，**服务平台选择“Web服务”**。这是Python后端使用的Key，与微信小程序AppID、前端JavaScript地图Key是不同配置。
-4. 在控制台核对地点检索、POI详情和路径规划的服务权限及配额。不同账号、产品和套餐权限可能不同；如需开通或付费，先查看控制台当前说明再决定，不假定全部免费。
-5. 复制Key，只保存在本机。官方步骤依据：[获取Key](https://lbs.amap.com/api/webservice/guide/create-project/get-key)。
-
-## 2. 放进你电脑的项目
-
-在VS Code打开项目根目录，展开backend目录。如果没有`.env`文件，可在终端执行下面一条；已有文件时会保留：
-
-```bash
-test -f backend/.env || cp backend/.env.example backend/.env
-```
-
-打开`backend/.env`，找到并填写这一项：
+凭据配置在backend/.env或部署环境，不写入小程序、仓库、来源URL或日志。backend/.env不存在时从backend/.env.example复制；已有环境配置不覆盖。字段格式：
 
 ```dotenv
-AMAP_WEB_SERVICE_KEY=这里替换成你自己的实际Key
+AMAP_WEB_SERVICE_KEY=<Web服务Key>
 ```
 
-保存即可。CLI会自动读取这份文件，无需把Key放进命令、群聊或截图。`.env`已经被Git忽略；`.env.example`保留空值。每位组员使用自己的本机配置，或按服务商账号权限约定使用团队配置。
+CLI及后端启动读取backend/.env，不覆盖已有进程环境变量。共享测试后端可统一配置Key，前端通过业务后端调用数据能力。
 
-## 3. 先验证一次地点查询
+## 2. 项目预算与缓存
 
-Mac在项目根目录执行：
+| 配置 | 默认值 | 约束 |
+|---|---:|---|
+| AMAP_SEARCH_DAILY_LIMIT | 100 | 本库每日搜索类请求尝试上限 |
+| AMAP_SEARCH_MONTHLY_LIMIT | 1000 | 本库当月搜索类请求尝试上限 |
+| AMAP_ROUTE_DAILY_LIMIT | 200 | 本库每日LBS类请求尝试上限 |
+| AMAP_ROUTE_MONTHLY_LIMIT | 5000 | 本库当月LBS类请求尝试上限 |
+| AMAP_REQUEST_INTERVAL | 0.55秒 | 同库请求间隔，配置不得低于0.5秒 |
+
+网络及部分短暂HTTP失败最多尝试2次，重试计入预算。单客户端默认最多50次尝试；统一供数另有请求级上限。独立数据库、不同电脑和其他项目不共享本账本，项目计数不等于供应商实际计费量或账号费用封顶。
+
+非空搜索缓存1小时、空结果5分钟、详情24小时、周边1小时。路线缓存同时核对方向、方式、日期、指定时间、实际导航坐标及1小时有效期；营业数据另按证据日期判断，缓存命中不延长证据有效期。
+
+服务权限、免费额度、超量计费及许可要求以控制台、[官方定价](https://lbs.amap.com/upgrade)和[流量说明](https://lbs.amap.com/api/webservice/guide/tools/flowlevel)为准。程序不执行充值或购买。
+
+## 3. 权限与连通性验证
+
+命令从仓库根目录执行。Windows将Python路径改为backend/.venv/Scripts/python.exe。
 
 ```bash
 backend/.venv/bin/python scripts/catalog.py map-check --city 广州
-```
-
-成功时输出`ok: true`和结果数量，不输出Key。这只验证一次实际地点查询，不代表其他产品权限也已通过。若提示缺Key，检查文件位置与变量名；若提示服务拒绝，检查账号权限、配额和控制台限制。本项目没有绕过授权的备用Key。
-
-## 4. 采集实际城市数据
-
-```bash
-# 默认采景点、博物馆、公园、餐饮、酒店、地铁六类，每类最多8页
-backend/.venv/bin/python scripts/catalog.py sync-city --city 广州
-
-# 也可以先缩小到两类、两页，控制调用量
-backend/.venv/bin/python scripts/catalog.py sync-city --city 广州 --categories attraction,meal --max-pages 2
-
-# 查看有实际地图ID与坐标的结果；分页参数limit上限200
-backend/.venv/bin/python scripts/catalog.py list --city 广州 --category meal --limit 20
-```
-
-单关键词最多200条是接口查询上限，不代表全城采全。需要更细覆盖时按区县或关键词分批，例如用实际行政区code限定范围；不同城市和账号的结果可能不同。六类各8页最多48次搜索请求；脚本有单次50请求预算和节流。
-
-## 5. 查公交、驾车和步行路线
-
-先从上一步结果选两个实际返回的地点ID，确认都有GCJ-02坐标，再替换下列占位值：
-
-```bash
-backend/.venv/bin/python scripts/catalog.py amap-route --from-id '实际起点ID' --to-id '实际终点ID' --mode transit
-backend/.venv/bin/python scripts/catalog.py amap-route --from-id '实际起点ID' --to-id '实际终点ID' --mode driving
-backend/.venv/bin/python scripts/catalog.py amap-route --from-id '实际起点ID' --to-id '实际终点ID' --mode walking
-```
-
-同一方式、出发日期及指定时间会优先读取1小时内的地图缓存；重查加`--refresh`。公交可加`--date YYYY-MM-DD --time HH:mm`，支持的范围以高德返回为准。步行/驾车只提供查询时路网估算，不承诺未来出发时段的实时路况。每条路线注明查询时间、数据提供方及预测性质，费用未知时不填0或用整车费用冒充人均费用。
-
-对一天的若干地点，可按行程顺序查询相邻节点：
-
-```bash
-backend/.venv/bin/python scripts/catalog.py route-matrix --ids '实际ID1,实际ID2,实际ID3' --modes transit,walking
-```
-
-默认只查相邻节点；`--all-pairs`才查询所有有向点对，并受50次请求预算约束。不会对全国五千多个景区预生成两千多万条点对路线。
-
-## 6. 把地图详情补到官方目录
-
-从官方目录查询到`mct:...`，搜索地图后人工确认同一场所的`amap:...`，再执行：
-
-```bash
-backend/.venv/bin/python scripts/catalog.py enrich --poi-id '实际mct:ID' --amap-id '实际amap:ID'
-```
-
-这样保留原目录ID，补充坐标和营业原文。不会自动选择第一个同名搜索结果，也不会把地图的人均消费当门票。营业原文需按实际日期、假日及场馆公告核实后才能形成严格开放窗口。
-
-## 7. B/C/D接入与预算
-
-B正式规划优先使用PlanningDataService.prepare_for_run，传C的context.run_id；外部请求放worker，不进数据库事务。D使用已认证目录查询，C决定预测数据的校验政策。完整约定见[A交付说明第4–8节](A_DELIVERY.md)。
-
-默认项目预算为搜索每日100/月1000、LBS每日200/月5000、间隔0.55秒，仅共享同一数据库的调用统一计数，不是高德账单或账号费用封顶。查看项目尝试次数：
-
-```bash
 backend/.venv/bin/python scripts/prepare_data.py usage
 ```
 
-不自动充值或购买。账号权限、免费额度、超量收费和许可要求以控制台、[官方定价](https://lbs.amap.com/upgrade)和[流量说明](https://lbs.amap.com/api/webservice/guide/tools/flowlevel)为准。Windows使用backend\.venv\Scripts\python.exe，其余CLI参数相同。
+map-check发起一次地点查询，不保存地点结果，但调用及重试计入预算。成功不代表其他产品均有权限；错误按Key、IP限制、服务权限、账号配额和网络逐项核对，异常输出不含Key。
+
+完整供数验收写入独立库：
+
+```bash
+backend/.venv/bin/python scripts/check_planning_data.py --online
+```
+
+最多18次请求尝试，结果含实际失败、重试及缺失字段。验收范围和历史观测见[A_TEST_REPORT](A_TEST_REPORT.md)。
+
+## 4. 数据采集与维护
+
+按需采集，避免全城无界检索。示例参数应替换为实际城市、关键词和已确认ID。
+
+```bash
+backend/.venv/bin/python scripts/catalog.py amap-search --city 广州 --keyword 博物馆 --max-pages 1
+backend/.venv/bin/python scripts/catalog.py sync-city --city 广州 --categories attraction,meal --max-pages 2
+backend/.venv/bin/python scripts/catalog.py list --city 广州 --limit 20
+backend/.venv/bin/python scripts/catalog.py enrich --poi-id '<目录ID>' --amap-id '<已核实高德ID>'
+```
+
+分页每页25条、每关键词最多8页/200条，不代表全城穷尽。sync-city支持attraction/museum/park/meal/hotel/transport六类，全部搜索成功后原子导入。详情补全要求显式核对相同场所，保留人工字段和原目录ID；不能将供应商人均消费当门票。
+
+城市验收 `scripts/check_a.py --online` 默认三地六类、一页共最多18次尝试，含重试；预算耗尽时报告未完成，不宣称全部采集成功。--database位于子命令前，可指定独立数据库。
+
+## 5. 交通查询
+
+起终点必须为已有GCJ-02坐标的目录地点。支持walking、driving、transit；rail不提供独立列车时刻或余票。
+
+```bash
+backend/.venv/bin/python scripts/catalog.py amap-route --from-id '<起点ID>' --to-id '<终点ID>' --mode transit
+backend/.venv/bin/python scripts/catalog.py route-matrix --ids '<ID1>,<ID2>,<ID3>' --modes transit,walking
+```
+
+公交可附--date YYYY-MM-DD和--time HH:mm；结果受城市、供应商数据及服务能力限制。步行/驾车仅提供查询时路网估算，不支持指定未来出发时刻。--refresh显式重查。
+
+route-matrix默认查询相邻节点，--all-pairs查询全部有向点对，均受请求预算约束。使用预测时保留quality、observed_at、service_date、departure_time及实际导航位置；导航点不证明游客可入场。官方依据：[搜索](https://lbs.amap.com/api/webservice/guide/api-advanced/search)、[详情](https://lbs.amap.com/api/webservice/guide/api-advanced/newpoisearch)、[路径规划](https://lbs.amap.com/api/webservice/guide/api/direction)。

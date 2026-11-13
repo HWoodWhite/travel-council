@@ -1,10 +1,10 @@
 # 智游plan（Travel Council）
 
-A模块入口：[交付与接口](docs/A_DELIVERY.md)、[地图Key配置](docs/A_MAP_SETUP.md)、[测试与已知问题](docs/A_TEST_REPORT.md)、[提交及组员接入](docs/A_SUBMIT_GUIDE.md)。A分支feat/a-data-storage依赖C的8f1e804，后端109项回归通过；真实模型、正式页面和多人流程仍需全组集成。
+A模块文档：[交付范围与技术契约](docs/A_DELIVERY.md)、[B/D接入说明](docs/A_INTEGRATION.md)、[地图服务配置](docs/A_MAP_SETUP.md)、[验证报告](docs/A_TEST_REPORT.md)。交付分支feat/a-data-storage包含业务后端基线8f1e804，变更入口为[PR #2](https://github.com/ljllynn126/travel-council/pull/2)。后端最近109项回归通过；真实模型、前端/真机及多人流程需联合验收。
 
 面向 1–6 人、1–5 天、1–5 座城市短途旅行的微信小程序课程项目。
 
-> 已有登录、旅行和需求收集页面。C后端提供反馈、版本、协商、确认、编辑及持久化，前端仍需D对接。A已加入官方景区目录和地图接口适配；本机Key已通过受控真实查询验收，真实AI仍待B接入。业务接口见 [C模块交接](docs/C_BACKEND_HANDOFF.md)。
+> 已有登录、旅行和需求收集页面。业务后端提供反馈、版本、协商、确认、编辑及持久化；A模块提供官方景区目录、地图适配和供数服务，已完成受控真实查询验证。真实规划器及正式页面仍需集成。业务接口见 [C模块交接](docs/C_BACKEND_HANDOFF.md)。
 
 ## 1. 当前实现状态
 

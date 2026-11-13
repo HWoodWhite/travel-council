@@ -25,7 +25,7 @@
 
 Poi新增details_observed_at、aliases、parent_poi_id、entrance_location/exit_location、ticket_checked_on/walking_checked_on、date_reviews。普通搜索不会给详情原文或价格续期。date_reviews以ISO日期为键，每项含windows、last_entry、evidence。Route新增alternatives（最多5个）、实际使用的起终点坐标及入口使用标记；方案包含总步行、最长连续步行和segments。分段耗时单位为秒，摘要为分钟，未知不填0。
 
-统一供数模型在schemas/planning_data.py，版本1；返回ready/needs_clarification/needs_data/unavailable，包含逐地点、逐路段、字段质量及issues。当前JSON Schema用`scripts/prepare_data.py schema`生成，详见[A正式交付](A_DELIVERY.md)。PlanningInput新增可选run_id以绑定C任务；默认C校验仍读目录，不自动消费该包。
+统一供数模型在schemas/planning_data.py，版本1；返回ready/needs_clarification/needs_data/unavailable，包含逐地点、逐路段、字段质量及issues。当前JSON Schema用`scripts/prepare_data.py schema`生成，详见[A正式交付](A_DELIVERY.md)。PlanningInput新增可选run_id以绑定规划任务；默认业务校验仍读目录，不自动消费该包。
 
 升级4将旧目录的省级地区标签统一为简称，例如“广东省→广东”“北京市→北京”，同步JSON与索引列，保持地点ID及来源不变。新数据及省份查询参数使用同一规范，避免官方与地图数据分成两组。
 
@@ -35,7 +35,7 @@ Poi新增details_observed_at、aliases、parent_poi_id、entrance_location/exit_
 
 完整说明、数据来源与覆盖限制见[A交付](A_DELIVERY.md)。
 
-官方数据包及资源哈希见 `backend/data/catalog/official_mct.manifest.json`。地点新增可空的省份、城市、地址、景区等级、供应商标识和营业原文；类别扩展hotel。路线新增供应商、带时区的查询时间及服务日期，仍按方向和方式保存最近缓存，不是历史票价数据库。政府目录来源与地名社区参考表的区别见 [A交付的数据来源](A_DELIVERY.md#3-数据从哪里来覆盖多少)。
+官方数据包及资源哈希见 `backend/data/catalog/official_mct.manifest.json`。地点新增可空的省份、城市、地址、景区等级、供应商标识和营业原文；类别扩展hotel。路线新增供应商、带时区的查询时间及服务日期，仍按方向和方式保存最近缓存，不是历史票价数据库。政府目录来源与地名社区参考表的区别见 [A交付的数据来源](A_DELIVERY.md#3-数据来源覆盖与语义)。
 
 > 前四节保留 2026-11-11 基线；2026-11-12 C 业务扩展见第 5 节，覆盖旧的“计划未持久化/反馈未实现”描述。最终字段以 schemas 和 Swagger 为准。
 
