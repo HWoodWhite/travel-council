@@ -20,6 +20,7 @@
       ],
       "category": "museum",
       "ticket_cny": 0,
+      "ticket_checked_on": "2026-11-12",
       "suggested_minutes": 120,
       "tags": [
         "历史文化",
@@ -120,6 +121,7 @@
       ],
       "category": "other",
       "ticket_cny": 0,
+      "ticket_checked_on": "2026-11-12",
       "suggested_minutes": 60,
       "tags": [
         "阅读",
@@ -254,6 +256,7 @@
       ],
       "category": "museum",
       "ticket_cny": 15,
+      "ticket_checked_on": "2026-11-12",
       "suggested_minutes": 90,
       "tags": [
         "岭南园林",

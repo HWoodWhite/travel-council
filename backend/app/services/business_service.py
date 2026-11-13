@@ -123,7 +123,7 @@ class BusinessService:
         snapshot = self.store.get_input_snapshot(trip.id, run.id)
         if snapshot is not None:
             return PlanningInput(
-                trip=Trip.model_validate(snapshot["trip"]), target_version=run.target_version,
+                trip=Trip.model_validate(snapshot["trip"]), target_version=run.target_version, run_id=run.id,
                 preferences=[PreferenceRecord.model_validate(p) for p in snapshot["preferences"]],
                 previous_plan=Plan.model_validate(snapshot["previous_plan"]) if snapshot["previous_plan"] else None,
                 feedback=[FeedbackRecord.model_validate(f) for f in snapshot["feedback"]],
@@ -131,7 +131,7 @@ class BusinessService:
             )
         # Pre-upgrade tasks have no trustworthy historical input snapshot.
         return PlanningInput(
-            trip=trip.model_copy(deep=True), target_version=run.target_version,
+            trip=trip.model_copy(deep=True), target_version=run.target_version, run_id=run.id,
             preferences=self._preferences(trip),
             previous_plan=state.plans[-1].model_copy(deep=True) if state.plans else None,
             feedback=self._version_feedback(trip, state),

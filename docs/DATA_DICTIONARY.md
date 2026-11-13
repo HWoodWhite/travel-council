@@ -13,6 +13,20 @@
 | `planning_input_snapshots(trip_id, run_id, request_id, payload)` | `(trip_id,run_id)`主键及`(trip_id,request_id)`唯一约束；不可变输入快照，仅服务端读取 |
 | `catalog_pois.province/category` | 升级3新增检索列与索引，旧记录回填；官方未知城市在JSON中为null，索引列用空串表示未知 |
 
+升级5新增：
+
+| 表 | 字段及约束 |
+|---|---|
+| poi_aliases | alias_id主键、canonical_id、checked_at、review_note、source_url；显式复核且禁止循环 |
+| acquisition_cache | cache_key主键、payload、expires_at(epoch秒) |
+| map_usage | id主键、family、endpoint、reserved_at(epoch秒)、outcome；尝试账本，不含Key |
+| map_rate_slot | scope主键、reserved_at；同库全局间隔预约 |
+| planning_data_bundles | id主键、trip_id、run_id、request_hash、payload、created_at；trip/run/hash唯一，不可变 |
+
+Poi新增details_observed_at、aliases、parent_poi_id、entrance_location/exit_location、ticket_checked_on/walking_checked_on、date_reviews。普通搜索不会给详情原文或价格续期。date_reviews以ISO日期为键，每项含windows、last_entry、evidence。Route新增alternatives（最多5个）、实际使用的起终点坐标及入口使用标记；方案包含总步行、最长连续步行和segments。分段耗时单位为秒，摘要为分钟，未知不填0。
+
+统一供数模型在schemas/planning_data.py，版本1；返回ready/needs_clarification/needs_data/unavailable，包含逐地点、逐路段、字段质量及issues。机器合同contracts/planning-data-v1.schema.json，详见[A正式交付](A_DELIVERY.md)。PlanningInput新增可选run_id以绑定C任务；默认C校验仍读目录，不自动消费该包。
+
 升级4将旧目录的省级地区标签统一为简称，例如“广东省→广东”“北京市→北京”，同步JSON与索引列，保持地点ID及来源不变。新数据及省份查询参数使用同一规范，避免官方与地图数据分成两组。
 
 快照保留旅行、正式需求、上一版计划及对应反馈、协商、基础/目标版本、运行/请求ID和未提交成员ID。与运行记录、旅行状态一起提交；新worker使用快照，历史任务没有的快照不伪造回填。

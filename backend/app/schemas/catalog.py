@@ -16,6 +16,11 @@ def normalize_province(value: str | None) -> str | None:
     return value or None
 
 
+def normalize_city(value: str) -> str:
+    value = value.strip()
+    return "顺德" if value in {"顺德区", "佛山市顺德区", "顺德"} else value.removesuffix("市")
+
+
 class CatalogModel(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, allow_inf_nan=False)
 
@@ -58,6 +63,12 @@ class OpeningRule(CatalogModel):
         return self
 
 
+class DateOpeningReview(CatalogModel):
+    windows: list[tuple[str, str]]
+    last_entry: str | None = None
+    evidence: Evidence
+
+
 class Poi(CatalogModel):
     id: str = Field(min_length=1, max_length=100, pattern=r"^[A-Za-z0-9:_-]+$")
     name: str = Field(min_length=1, max_length=100)
@@ -71,15 +82,24 @@ class Poi(CatalogModel):
     provider: str | None = None
     provider_id: str | None = None
     opening_hours_text: str | None = None
+    observed_at: datetime | None = None
+    details_observed_at: datetime | None = None
+    aliases: list[str] = Field(default_factory=list)
+    parent_poi_id: str | None = None
+    entrance_location: tuple[float, float] | None = None
+    exit_location: tuple[float, float] | None = None
     longitude: float | None = Field(default=None, ge=-180, le=180)
     latitude: float | None = Field(default=None, ge=-90, le=90)
     coordinate_system: Literal["GCJ-02", "WGS84"] | None = None
     timezone: str = "Asia/Shanghai"
     ticket_cny: float | None = Field(default=None, ge=0)
+    ticket_checked_on: date | None = None
     suggested_minutes: int | None = Field(default=None, gt=0)
     walking_minutes: int | None = Field(default=None, ge=0)
+    walking_checked_on: date | None = None
     tags: list[str] = Field(default_factory=list)
     opening: OpeningRule | None = None
+    date_reviews: dict[date, DateOpeningReview] = Field(default_factory=dict)
     sources: list[Evidence] = Field(min_length=1)
     notes: str = ""
 
@@ -102,7 +122,33 @@ class Poi(CatalogModel):
         if any(v is not None for v in (self.longitude, self.latitude, self.coordinate_system)):
             if any(v is None for v in (self.longitude, self.latitude, self.coordinate_system)):
                 raise ValueError("经纬度与坐标系须同时提供")
+        for point in (self.entrance_location, self.exit_location):
+            if point and (not -180 <= point[0] <= 180 or not -90 <= point[1] <= 90 or self.coordinate_system != "GCJ-02"):
+                raise ValueError("导航入口/出口须为有效GCJ-02坐标")
+        for stamp in (self.observed_at, self.details_observed_at):
+            if stamp is not None and stamp.tzinfo is None:
+                raise ValueError("地点查询时间须包含时区")
+        for day, review in self.date_reviews.items():
+            OpeningRule(valid_from=day, valid_until=day, exceptions={day: review.windows}, last_entry=review.last_entry)
         return self
+
+
+class TravelSegment(CatalogModel):
+    kind: Literal["walking", "transit", "driving", "rail", "unknown"]
+    duration_seconds: float | None = Field(default=None, ge=0)
+    distance_meters: int | None = Field(default=None, ge=0)
+    instruction: str | None = None
+    lines: list[dict[str, str | None]] = Field(default_factory=list)
+
+
+class RouteOption(CatalogModel):
+    provider_index: int = Field(ge=0)
+    duration_minutes: int = Field(gt=0)
+    distance_meters: int | None = Field(default=None, ge=0)
+    walking_minutes: int | None = Field(default=None, ge=0)
+    max_continuous_walking_minutes: int | None = Field(default=None, ge=0)
+    cost_cny: float | None = Field(default=None, ge=0)
+    segments: list[TravelSegment] = Field(default_factory=list)
 
 
 class Route(CatalogModel):
@@ -122,6 +168,10 @@ class Route(CatalogModel):
     observed_at: datetime | None = None
     service_date: date | None = None
     departure_time: str | None = None
+    alternatives: list[RouteOption] = Field(default_factory=list, max_length=5)
+    origin_location_used: tuple[float, float] | None = None
+    destination_location_used: tuple[float, float] | None = None
+    entrance_coordinates_used: bool = False
 
     @field_validator("departure_time")
     @classmethod

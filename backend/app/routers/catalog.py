@@ -5,10 +5,34 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 
 from ..dependencies import get_current_user
 from ..schemas.catalog import Poi, Route
+from ..schemas.planning_data import PlaceQuery, PlaceResolution, OpeningAssessment
 from ..services.catalog_service import catalog_service
 
 
 router = APIRouter(prefix="/api/catalog", tags=["catalog"], dependencies=[Depends(get_current_user)])
+
+
+@router.get("/resolve", response_model=PlaceResolution)
+def resolve(city: str = Query(min_length=1, max_length=40), keyword: str = Query(min_length=2, max_length=80),
+            category: Literal["attraction", "museum", "park", "meal", "hotel", "transport", "other"] | None = None):
+    from ..services.planning_data_service import PlanningDataService
+    query = PlaceQuery(key="lookup", city=city, query=keyword,
+                       categories=[category] if category else ["attraction", "museum", "park"])
+    return PlanningDataService(catalog_service.catalog.repository).resolve(query, allow_online=False)
+
+
+@router.get("/pois/{poi_id}/visit", response_model=OpeningAssessment)
+def visit(poi_id: str, date: str = Query(pattern=r"^\d{4}-\d{2}-\d{2}$")):
+    from datetime import date as Date
+    from ..services.opening_service import opening_for_date
+    poi = catalog_service.catalog.get_poi(poi_id)
+    if poi is None:
+        raise HTTPException(404, "地点不存在")
+    try:
+        day = Date.fromisoformat(date)
+    except ValueError:
+        raise HTTPException(422, "日期无效") from None
+    return opening_for_date(poi, day)
 
 
 @router.get("/pois", response_model=list[Poi])

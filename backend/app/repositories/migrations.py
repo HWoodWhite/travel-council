@@ -50,7 +50,22 @@ def _province_labels(connection):
                                (normalized, json.dumps(data, ensure_ascii=False), poi_id))
 
 
-MIGRATIONS = ((1, _catalog), (2, _snapshots), (3, _catalog_search), (4, _province_labels))
+def _planning_data(connection):
+    connection.execute("CREATE TABLE poi_aliases (alias_id TEXT PRIMARY KEY, canonical_id TEXT NOT NULL, "
+                       "checked_at TEXT NOT NULL, review_note TEXT NOT NULL, source_url TEXT NOT NULL)")
+    connection.execute("CREATE INDEX idx_poi_alias_canonical ON poi_aliases(canonical_id)")
+    connection.execute("CREATE TABLE acquisition_cache (cache_key TEXT PRIMARY KEY, payload TEXT NOT NULL, "
+                       "expires_at REAL NOT NULL)")
+    connection.execute("CREATE TABLE map_usage (id TEXT PRIMARY KEY, family TEXT NOT NULL, endpoint TEXT NOT NULL, "
+                       "reserved_at REAL NOT NULL, outcome TEXT NOT NULL)")
+    connection.execute("CREATE INDEX idx_map_usage_time ON map_usage(family,reserved_at)")
+    connection.execute("CREATE TABLE map_rate_slot (scope TEXT PRIMARY KEY, reserved_at REAL NOT NULL)")
+    connection.execute("CREATE TABLE planning_data_bundles (id TEXT PRIMARY KEY, trip_id TEXT NOT NULL, "
+                       "run_id TEXT NOT NULL, request_hash TEXT NOT NULL, payload TEXT NOT NULL, created_at TEXT NOT NULL, "
+                       "UNIQUE(trip_id,run_id,request_hash))")
+
+
+MIGRATIONS = ((1, _catalog), (2, _snapshots), (3, _catalog_search), (4, _province_labels), (5, _planning_data))
 
 
 def apply_migrations(repository):

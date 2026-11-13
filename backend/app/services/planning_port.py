@@ -20,6 +20,7 @@ class PlanningInput:
     previous_plan: Plan | None
     feedback: list[FeedbackRecord]
     decisions: list[DecisionRecord]
+    run_id: str | None = None
 
 
 class PlanningProvider(Protocol):

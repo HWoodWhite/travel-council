@@ -4,7 +4,9 @@ from zoneinfo import ZoneInfo
 
 from ..repositories import sqlite_repository
 from ..repositories.catalog_repository import CatalogRepository
+from ..schemas.catalog import normalize_city
 from ..schemas.validation import LegFacts, PlaceFacts, ValidationFacts
+from .opening_service import opening_for_date
 
 
 class CatalogService:
@@ -21,20 +23,19 @@ class CatalogService:
             for node in day.nodes:
                 poi = self.catalog.get_poi(node.poi_id) if node.poi_id else None
                 # Don't attach one city's evidence to another city's node.
-                if poi and poi.city == node.city and poi.timezone == "Asia/Shanghai":
+                if poi and poi.city == normalize_city(node.city) and poi.timezone == "Asia/Shanghai":
                     rule = poi.opening
-                    if rule and rule.valid_from <= today <= rule.valid_until and rule.valid_from <= actual_day <= rule.valid_until:
-                        windows = rule.exceptions.get(actual_day, rule.weekly.get(actual_day.isoweekday()))
-                        if windows is not None:
-                            # C's PlaceFacts supports opening windows only;
-                            # last_entry remains separate catalog metadata.
-                            place = facts.places.setdefault(poi.id, PlaceFacts())
-                            place.opening_hours[actual_day.isoformat()] = windows
-                    if poi.walking_minutes is not None and rule and rule.valid_from <= actual_day <= rule.valid_until and rule.valid_from <= today <= rule.valid_until:
+                    assessment = opening_for_date(poi, actual_day, today=today)
+                    if assessment.status in {"known", "closed"}:
+                        # C's current PlaceFacts accepts windows only; last-entry
+                        # and quality remain available in A's explicit bundle.
+                        facts.places.setdefault(node.poi_id, PlaceFacts()).opening_hours[actual_day.isoformat()] = assessment.windows
+                    reviewed_walk = poi.walking_checked_on and 0 <= (today-poi.walking_checked_on).days <= 30 and 0 <= (actual_day-today).days <= 30
+                    if poi.walking_minutes is not None and (reviewed_walk or rule and rule.valid_from <= actual_day <= rule.valid_until and rule.valid_from <= today <= rule.valid_until):
                         facts.node_walking_minutes[node.id] = poi.walking_minutes
                 if previous and previous.poi_id and node.poi_id:
                     previous_poi = self.catalog.get_poi(previous.poi_id)
-                    if (not poi or not previous_poi or poi.city != node.city or previous_poi.city != previous.city
+                    if (not poi or not previous_poi or poi.city != normalize_city(node.city) or previous_poi.city != normalize_city(previous.city)
                             or poi.timezone != "Asia/Shanghai" or previous_poi.timezone != "Asia/Shanghai"):
                         previous = node
                         continue

@@ -6,6 +6,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from ..repositories.catalog_repository import CatalogRepository
+from ..repositories.planning_data_repository import PlanningDataRepository
 from ..schemas.catalog import CatalogImport
 from .amap_catalog import AmapCatalogClient, MapDataError
 
@@ -22,11 +23,13 @@ class MapDataService:
         self.catalog = CatalogRepository(repository)
         self.client = client
         self.ttl_seconds = ttl_seconds
+        self.data = PlanningDataRepository(repository)
 
     def _client(self):
         if self.client is None:
             import os
-            self.client = AmapCatalogClient(os.getenv("AMAP_WEB_SERVICE_KEY"))
+            from .map_usage import MapUsage
+            self.client = AmapCatalogClient(os.getenv("AMAP_WEB_SERVICE_KEY"), usage=MapUsage(self.catalog.repository))
         return self.client
 
     def refresh_city(self, city, *, categories=None, max_pages=8):
@@ -47,13 +50,68 @@ class MapDataService:
         pois = self._client().search_pois(city, keyword, max_pages=max_pages)
         return self.catalog.import_catalog(CatalogImport(pois=[self._preserve_reviewed_fields(p) for p in pois]))
 
+    def search(self, city, keyword, *, max_pages=1, refresh=False):
+        from ..schemas.catalog import Poi
+        key = self.data.request_hash({"kind": "search-v1", "city": city, "keyword": keyword, "max_pages": max_pages})
+        cached = self.data.cache_get(key) if not refresh else None
+        if cached is not None:
+            return [Poi.model_validate(p) for p in cached]
+        pois = self._client().search_pois(city, keyword, max_pages=max_pages)
+        pois = [self._preserve_reviewed_fields(p) for p in pois]
+        self.catalog.import_catalog(CatalogImport(pois=pois))
+        self.data.cache_put(key, [p.model_dump(mode="json") for p in pois], 3600 if pois else 300)
+        return pois
+
+    def nearby(self, poi_id, *, category="meal", radius=500, allow_online=False):
+        from math import radians, sin, cos, asin, sqrt
+        from ..schemas.catalog import Poi
+        origin = self.catalog.get_poi(self.data.canonical_id(poi_id))
+        if origin is None or origin.coordinate_system != "GCJ-02":
+            raise MapDataError("周边查询需要已确认的GCJ-02地点", code="invalid_input")
+        if category not in CITY_QUERIES or not 1 <= radius <= 5000:
+            raise MapDataError("周边类别或半径无效", code="invalid_input")
+        key = self.data.request_hash({"kind": "nearby-v1", "location": [origin.longitude, origin.latitude], "category": category, "radius": radius})
+        cached = self.data.cache_get(key)
+        if cached is not None:
+            pois, scope = [Poi.model_validate(p) for p in cached], "provider_cached"
+        elif allow_online:
+            pois = self._client().nearby(origin.city, (origin.longitude, origin.latitude), keyword=CITY_QUERIES[category], radius=radius)
+            self.catalog.import_catalog(CatalogImport(pois=[self._preserve_reviewed_fields(p) for p in pois]))
+            self.data.cache_put(key, [p.model_dump(mode="json") for p in pois], 3600)
+            scope = "provider_bounded_query"
+        else:
+            pois, offset = [], 0
+            while True:
+                batch = self.catalog.list_pois(origin.city, category=category, limit=200, offset=offset)
+                pois.extend(batch)
+                if len(batch) < 200:
+                    break
+                offset += 200
+            scope = "local_catalog_only"
+        found = []
+        for poi in pois:
+            if poi.category != category or poi.longitude is None or poi.coordinate_system != "GCJ-02":
+                continue
+            a, b = radians(poi.latitude-origin.latitude), radians(poi.longitude-origin.longitude)
+            distance = round(6371000 * 2 * asin(min(1, sqrt(sin(a/2)**2 + cos(radians(origin.latitude))*cos(radians(poi.latitude))*sin(b/2)**2))))
+            if distance <= radius:
+                found.append({"poi": poi.model_dump(mode="json"), "distance_meters": distance})
+        return {"scope": scope, "exhaustive": False, "radius_meters": radius, "distance_kind": "straight_line_not_walking_route",
+                "items": sorted(found, key=lambda x: x["distance_meters"]),
+                "missing": ["饮食/过敏证据", "实时价格/余位", "无障碍可达性"]}
+
     def _preserve_reviewed_fields(self, incoming):
         existing = self.catalog.get_poi(incoming.id)
         if existing is None:
             return incoming
         changes = incoming.model_dump(exclude_none=True)
-        for field in ("ticket_cny", "suggested_minutes", "walking_minutes", "opening", "scenic_grade", "tags", "notes"):
+        for field in ("ticket_cny", "ticket_checked_on", "suggested_minutes", "walking_minutes", "walking_checked_on", "opening", "date_reviews", "aliases", "scenic_grade", "tags", "notes"):
             changes.pop(field, None)
+        changes["id"] = existing.id
+        if incoming.id != existing.id:
+            changes["name"] = existing.name
+            changes["aliases"] = list(dict.fromkeys(existing.aliases + incoming.aliases +
+                                                   ([incoming.name] if incoming.name != existing.name else [])))
         changes["sources"] = existing.sources + [s for s in incoming.sources if s not in existing.sources]
         return existing.model_copy(update=changes)
 
@@ -62,7 +120,12 @@ class MapDataService:
         existing = self.catalog.get_poi(poi_id)
         if existing is None:
             raise MapDataError("待补全地点不存在")
-        details = self._client().details(amap_id)
+        from ..schemas.catalog import Poi
+        key = self.data.request_hash({"kind": "details-v1", "id": amap_id})
+        cached = self.data.cache_get(key)
+        details = Poi.model_validate(cached) if cached else self._client().details(amap_id)
+        if not cached:
+            self.data.cache_put(key, details.model_dump(mode="json"), 86400)
         if existing.province and details.province:
             expected = "新疆" if existing.province == "兵团" else existing.province
             if not details.province.startswith(expected):
@@ -70,8 +133,10 @@ class MapDataService:
         if existing.city and details.city != existing.city:
             raise MapDataError("地点所属城市不一致，请人工核对匹配关系")
         changes = {field: getattr(details, field) for field in (
-            "address", "longitude", "latitude", "coordinate_system", "provider", "provider_id", "adcode", "district", "opening_hours_text"
+            "address", "longitude", "latitude", "coordinate_system", "provider", "provider_id", "adcode", "district", "opening_hours_text",
+            "observed_at", "details_observed_at", "parent_poi_id", "entrance_location", "exit_location"
         ) if getattr(details, field) is not None}
+        changes["aliases"] = list(dict.fromkeys(existing.aliases + details.aliases))
         if not existing.city:
             changes["city"] = details.city
         if not existing.province:
@@ -79,6 +144,7 @@ class MapDataService:
         changes["sources"] = existing.sources + [s for s in details.sources if s not in existing.sources]
         enriched = existing.model_copy(update=changes)
         self.catalog.import_catalog(CatalogImport(pois=[enriched]))
+        self.data.link(amap_id if amap_id.startswith("amap:") else "amap:" + amap_id, poi_id)
         return enriched
 
     def route(self, origin_id, destination_id, *, mode="walking", service_date=None, departure_time=None, refresh=False):

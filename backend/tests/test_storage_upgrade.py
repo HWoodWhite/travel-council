@@ -31,7 +31,7 @@ def test_upgrade_legacy_users_and_c_json_without_losing_data(tmp_path):
             assert repository.get_user("old-user").nickname == "旧用户"
             row = repository.connection.execute("SELECT payload, revision FROM trip_business_state").fetchone()
             assert row[0] == state and row[1] == 0
-            assert [r[0] for r in repository.connection.execute("SELECT version FROM schema_migrations ORDER BY version")] == [1, 2, 3, 4]
+            assert [r[0] for r in repository.connection.execute("SELECT version FROM schema_migrations ORDER BY version")] == [1, 2, 3, 4, 5]
         finally:
             repository.connection.close()
 
@@ -41,12 +41,12 @@ def test_failed_migration_rolls_back_ddl_and_metadata(tmp_path, monkeypatch):
     def fail(connection):
         connection.execute("CREATE TABLE partial_upgrade (id INTEGER)")
         raise RuntimeError("injected migration failure")
-    monkeypatch.setattr(migrations, "MIGRATIONS", (*migrations.MIGRATIONS, (5, fail)))
+    monkeypatch.setattr(migrations, "MIGRATIONS", (*migrations.MIGRATIONS, (6, fail)))
     try:
         with pytest.raises(RuntimeError, match="injected"):
             migrations.apply_migrations(repository)
         assert repository.connection.execute("SELECT name FROM sqlite_master WHERE name='partial_upgrade'").fetchone() is None
-        assert repository.connection.execute("SELECT count(*) FROM schema_migrations").fetchone()[0] == 4
+        assert repository.connection.execute("SELECT count(*) FROM schema_migrations").fetchone()[0] == 5
         assert repository.get_trip("demo-trip") is not None
     finally:
         repository.connection.close()

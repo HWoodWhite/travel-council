@@ -90,3 +90,20 @@ backend/.venv/bin/python scripts/catalog.py enrich --poi-id '实际mct:ID' --ama
 B可使用`MapDataService(repository).refresh_city(...)`准备候选，使用`.route(...)`按实际行程查询与缓存；这些步骤放在规划worker中，不放进C的数据库事务。D通过现有只读目录接口看数据；C继续决定哪些预测可用于何种校验。不要直接把供应商Key传给小程序。
 
 Windows把Python路径换为`backend\.venv\Scripts\python.exe`，其余CLI参数相同。更完整的接口与限制见[A交接](A_DATA_HANDOFF.md)和[数据源调研](A_DATA_SOURCES.md)。
+
+
+## 8. 统一供数和调用预算（2026-11-13）
+
+B优先使用PlanningDataService.prepare_for_run，传递C的context.run_id和冻结旅行范围内的请求；逐项处理歧义、缺失和失败，不能只取第一个结果。完整合同及代码见[A正式交付第4节](A_DELIVERY.md#4-b-的统一供数接口)。独立预览：
+
+```bash
+backend/.venv/bin/python scripts/prepare_data.py prepare contracts/examples/planning-data-request.json --online --output .cache/planning-preview.json
+backend/.venv/bin/python scripts/prepare_data.py usage
+backend/.venv/bin/python scripts/check_planning_data.py --online
+```
+
+先修改请求样例的日期。最后一条写独立验收库、最多18次尝试，验证两个库外地点、歧义、虚构景点、三种交通、周边、任务绑定及重连；供应商失败和缺失值保留在完整报告，不能把脚本检查通过当成预约/规划已经成功。
+
+默认项目预算（backend/.env.example）：搜索每日100/月1000，LBS每日200/月5000，全局间隔0.55秒，最小0.5秒；最多2次尝试，重试计预算。仅共享同一SQLite的调用统一计数，独立电脑或独立验收库不共享此预算；不是高德账号账单或费用封顶，不会自动充值/购买。账号额度及收费以控制台、[官方定价](https://lbs.amap.com/upgrade)和[流量说明](https://lbs.amap.com/api/webservice/guide/tools/flowlevel)为准，不将个人学习减免等同于长期免费。
+
+关键词非空缓存1小时、空结果5分钟，详情24小时，路线按方向/方式/服务日期/时间复用1小时，周边1小时。日期营业规则另有时效；同一任务相同请求的证据包不因缓存刷新而变化。需要重取证时显式增加revision。共享文件里不要保存Key或个人账号截图。

@@ -12,13 +12,17 @@
 | GET | `/api/catalog/pois?province=广东&keyword=丹霞&category=attraction` | 地区、名称关键词及类型组合过滤，可分页 |
 | GET | `/api/catalog/pois/{poi_id}` | `Poi`，不存在404 |
 | GET | `/api/catalog/routes?from_poi_id=...&to_poi_id=...&mode=walking` | `Route[]`，mode可省略；无记录返回空数组 |
+| GET | `/api/catalog/resolve?city=北京&keyword=故宫博物院` | 本地PlaceResolution；歧义不选第一项，默认过滤景点/博物馆/公园，可指定category |
+| GET | `/api/catalog/pois/{poi_id}/visit?date=2026-11-16` | OpeningAssessment；known/closed/unknown，非法日期422 |
 | GET | `/api/catalog/coverage` | 实际数量、地区分布、城市/坐标完整度及地图配置状态，不含Key |
 
 `sources` 包含来源URL、checked_on及字段核实说明。地点门票 `ticket_cny`、路线 `duration_minutes/walking_minutes/cost_cny` 为 null 时表示未知；`quality=estimated` 表示估算，不能展示为已经实测。所有费用为CNY人均，所有耗时为分钟，路线区分方向。前端不得把未知转换成0。
 
 全国官方名录的`city/address`也可能为null；`province/scenic_grade`提供地区及等级，`provider/provider_id`记录来源标识。地图可补`adcode/opening_hours_text`，营业原文不直接等于严格日期周历。路线的`observed_at`带时区，`service_date/departure_time`记录出发日期和指定时间，缓存须同时核对这些参数和交通方式。新的默认本机库含5347条官方记录及7条细化样本，不能只读取第一页作为全部结果。
 
-> 更新：2026-11-12。C 业务接口已实现；真实 AI、事实数据和前端联调待接入。详细示例见 [C 模块交接](C_BACKEND_HANDOFF.md)。
+A另提供内部Python统一供数`PlanningDataService.prepare_for_run(trip_id,run_id,request)`，无需新增公共写接口。它可显式联网，返回候选、日期营业、交通方案/分段和逐项失败；机器合同为contracts/planning-data-v1.schema.json。公共目录查询全部不联网，路线列表可能包含旧观察，使用前须判断时效。供数、状态、预算、C事实适配限制见[A正式交付](A_DELIVERY.md)。
+
+> 更新：2026-11-13。C业务接口及A数据适配已实现；真实AI和前端联合验收待小组接入。详细示例见 [C 模块交接](C_BACKEND_HANDOFF.md)。
 
 ## 1. 基础约定
 
@@ -317,7 +321,7 @@ Authorization: Bearer <access_token>
 ## 9. 仍待集成的能力
 
 - B 的真实 LLM 生成、修复、协商问题识别及解读。
-- A 的营业时间、交通等事实数据以及生产数据库适配。
+- A已提供数据/存储与事实适配；地图预测的业务校验政策、真实模型及正式部署仍需共同集成。
 - D 的反馈、协商、轮询、版本及手工编辑页面。
 - 结构化硬约束变更、手工历史读取/回滚、服务端通知。
 - 生产级持久任务队列和多实例支持。
