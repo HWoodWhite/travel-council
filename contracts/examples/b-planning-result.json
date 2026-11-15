@@ -1,0 +1,79 @@
+{
+  "id": "example-trip-v1",
+  "trip_id": "example-trip",
+  "version": 1,
+  "name": "按成员需求生成的行程 V1（balanced）",
+  "score": 80,
+  "estimated_cost_per_member": 10.0,
+  "pace": "balanced",
+  "summary": "依据 3 个 A 官方目录地点与聚合约束生成；人均预算 100 CNY；必去 1 项、避开 0 项。费用均为人均 CNY。",
+  "warnings": [
+    "供数提示：缺少可靠数据，未填写0或由模型推断",
+    "供数提示：尚无入口坐标；路线可能使用地点中心坐标",
+    "行程在缺少营业/交通实证时由 Validator 标注为未验证，不代表已通过全部约束"
+  ],
+  "days": [
+    {
+      "day": 1,
+      "city": "广州",
+      "theme": "均衡体验",
+      "nodes": [
+        {
+          "id": "n1-1",
+          "poi_id": "gz-gd-museum",
+          "type": "poi",
+          "city": "广州",
+          "title": "广东省博物馆",
+          "start_time": "09:30",
+          "end_time": "11:30",
+          "estimated_cost": 0.0,
+          "description": "地点来自 A 官方目录 gz-gd-museum；未核实字段以提示为准。",
+          "inspirations": []
+        },
+        {
+          "id": "n1-2",
+          "poi_id": "gz-chen-clan",
+          "type": "poi",
+          "city": "广州",
+          "title": "陈家祠",
+          "start_time": "12:30",
+          "end_time": "14:30",
+          "estimated_cost": 10.0,
+          "description": "地点来自 A 官方目录 gz-chen-clan；门票按目录记录的人均 CNY 计。",
+          "inspirations": []
+        }
+      ]
+    },
+    {
+      "day": 2,
+      "city": "广州",
+      "theme": "均衡体验",
+      "nodes": [
+        {
+          "id": "n2-1",
+          "poi_id": "gz-library",
+          "type": "poi",
+          "city": "广州",
+          "title": "广州图书馆",
+          "start_time": "09:30",
+          "end_time": "11:30",
+          "estimated_cost": 0.0,
+          "description": "地点来自 A 官方目录 gz-library；未核实字段以提示为准。",
+          "inspirations": []
+        },
+        {
+          "id": "n2-2",
+          "poi_id": null,
+          "type": "rest",
+          "city": "广州",
+          "title": "自由活动",
+          "start_time": "12:30",
+          "end_time": "14:30",
+          "estimated_cost": 0.0,
+          "description": "不绑定目录地点，保留自由活动时间。",
+          "inspirations": []
+        }
+      ]
+    }
+  ]
+}

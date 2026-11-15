@@ -12,7 +12,13 @@ class PlanNotFoundError(LookupError):
 
 
 class WorkflowService:
-    """多模块的唯一入口，负责运行顺序、校验和版本保存。"""
+    """Deprecated (B, 2026-11-15): legacy in-memory flow, kept for demo-trip only.
+
+    New planning goes through services/b_planning_provider.BPlanningProvider and
+    C's BusinessService.execute_run. B must not call generate_plan here: it
+    writes Trip status itself and only keeps plans in memory.
+    多模块的唯一入口，负责运行顺序、校验和版本保存。
+    """
 
     def __init__(self):
         self.planning_agent = MockPlanningAgent()
