@@ -1,6 +1,6 @@
 {
     "name" : "智游plan",
-    "appid" : "",
+    "appid" : "wxf9d7785b46241dd6",
     "description" : "多人多城市 AI 协商式旅行规划小程序",
     "versionName" : "0.1.0",
     "versionCode" : "10",
@@ -50,7 +50,7 @@
     "quickapp" : {},
     /* 小程序特有相关 */
     "mp-weixin" : {
-        "appid" : "",
+        "appid" : "wxf9d7785b46241dd6",
         "setting" : {
             "urlCheck" : false
         },

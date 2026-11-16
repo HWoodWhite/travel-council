@@ -1,7 +1,6 @@
 import hashlib
 import json
 import logging
-import os
 from uuid import uuid4
 
 from ..repositories import sqlite_repository
@@ -13,7 +12,7 @@ from ..schemas.business import (
 )
 from ..schemas.validation import ValidationFacts
 from ..validators.business_validator import validate_plan
-from .planning_port import LegacyMockProvider, PlanningInput
+from .planning_port import PlanningInput
 
 logger = logging.getLogger(__name__)
 
@@ -431,6 +430,5 @@ class BusinessService:
 
 
 business_store = BusinessStore(sqlite_repository)
-business_service = BusinessService(
-    business_store, LegacyMockProvider() if os.getenv("PLANNING_PROVIDER") == "mock" else None,
-)
+# Provider assembly is centralised in main.py via resolve_provider().
+business_service = BusinessService(business_store)
