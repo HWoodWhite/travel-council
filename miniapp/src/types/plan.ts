@@ -7,6 +7,7 @@ export interface InspirationLink {
 
 export interface TimelineNode {
   id: string
+  poi_id: string | null
   type: 'poi' | 'intercity_transport' | 'meal' | 'rest'
   city: string
   title: string
@@ -41,6 +42,7 @@ export interface PlanResponse {
   trip_id: string
   version: number
   plan: Plan
+  manual_revision: number
 }
 
 export type PlanListResponse = PlanResponse

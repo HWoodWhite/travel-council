@@ -1,29 +1,16 @@
+import type { PreferenceFormRecord, PreferencePayload, PreferenceRecord } from '../../types/preference'
 import { request } from '../request'
 
-export interface PreferencePayload {
-  budget?: number
-  pace?: 'relaxed' | 'balanced' | 'packed'
-  interests?: string[]
-  must_visit?: string[]
-  avoid?: string[]
-  available_from?: string
-  available_until?: string
-  walking_limit_minutes?: number
-  dietary_restrictions?: string[]
-  dietary_note?: string
-  accessibility_needs?: string
-  note?: string
-  submitted?: boolean
-}
-
-export interface PreferenceRecord extends PreferencePayload {
-  trip_id: string
-  user_id: string
-  updated_at: string
-}
+export type { PreferencePayload, PreferenceRecord } from '../../types/preference'
 
 export const preferenceApi = {
-  getMine: (tripId: string) => request<PreferenceRecord | null>(`/api/trips/${tripId}/preferences/me`),
+  // Preserve the existing form's undefined empty selection without changing pages.
+  getMine: async (tripId: string): Promise<PreferenceFormRecord | null> => {
+    const record = await request<PreferenceRecord | null>(`/api/trips/${encodeURIComponent(tripId)}/preferences/me`)
+    return record === null ? null : { ...record, pace: record.pace ?? undefined }
+  },
+  getMineRaw: (tripId: string) =>
+    request<PreferenceRecord | null>(`/api/trips/${encodeURIComponent(tripId)}/preferences/me`),
   saveMine: (tripId: string, data: PreferencePayload) =>
-    request<PreferenceRecord>(`/api/trips/${tripId}/preferences/me`, { method: 'PUT', data }),
+    request<PreferenceRecord>(`/api/trips/${encodeURIComponent(tripId)}/preferences/me`, { method: 'PUT', data }),
 }

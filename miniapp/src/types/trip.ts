@@ -47,7 +47,7 @@ export interface TripCreatePayload {
   end_date: string
   end_time: string
   cities: string[]
-  organizer_nickname: string
+  organizer_nickname?: string
 }
 
 export interface JoinTripPayload {

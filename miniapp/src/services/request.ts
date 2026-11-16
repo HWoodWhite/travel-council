@@ -1,3 +1,7 @@
+import { parseApiError, parseNetworkError } from './api-error'
+
+export { ApiError } from './api-error'
+
 export const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'
 export const AUTH_TOKEN_KEY = 'authToken'
 
@@ -6,15 +10,29 @@ export interface RequestOptions {
   data?: string | object | ArrayBuffer
 }
 
+export type QueryValue = string | number | boolean | null | undefined
+
+/** Does not rely on URLSearchParams, which is unavailable in some mini-program runtimes. */
+export function withQuery(path: string, params: Record<string, QueryValue>): string {
+  const query = Object.entries(params)
+    .filter(([, value]) => value !== undefined && value !== null)
+    .map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(String(value))}`)
+    .join('&')
+  if (!query) return path
+  const separator = path.includes('?') ? (/[?&]$/.test(path) ? '' : '&') : '?'
+  return `${path}${separator}${query}`
+}
+
 export function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  const token = uni.getStorageSync(AUTH_TOKEN_KEY)
   return new Promise((resolve, reject) => {
     uni.request({
       url: `${API_BASE_URL}${path}`,
       method: options.method || 'GET',
       data: options.data,
       header: {
-        ...(uni.getStorageSync(AUTH_TOKEN_KEY)
-          ? { Authorization: `Bearer ${uni.getStorageSync(AUTH_TOKEN_KEY)}` }
+        ...(token
+          ? { Authorization: `Bearer ${token}` }
           : {}),
       },
       timeout: 15000,
@@ -23,14 +41,14 @@ export function request<T>(path: string, options: RequestOptions = {}): Promise<
           resolve(response.data as T)
           return
         }
-        if (response.statusCode === 401) {
+        // A late response belongs to the session that sent this request.
+        if (response.statusCode === 401 && token && uni.getStorageSync(AUTH_TOKEN_KEY) === token) {
           uni.removeStorageSync(AUTH_TOKEN_KEY)
           uni.removeStorageSync('currentUser')
         }
-        const data = response.data as { detail?: string } | undefined
-        reject(new Error(data?.detail || `请求失败：${response.statusCode}`))
+        reject(parseApiError(response.statusCode, response.data))
       },
-      fail: (error) => reject(new Error(error.errMsg || '无法连接后端')),
+      fail: (error) => reject(parseNetworkError(error)),
     })
   })
 }
