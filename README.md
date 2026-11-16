@@ -1,5 +1,7 @@
 # 智游plan（Travel Council）
 
+> **A+B+C 联调分支 `integration/abc`**：已整合 A `309a376`、C `26bb10b`、B `215f85b`；合并后 169 项后端测试、59 个三人流程检查点通过。D 尚未合入，已知功能缺口仍需处理。启动方式、D 合并步骤和完整限制见 [ABC 整合交接](docs/ABC_INTEGRATION.md)。下面模块阶段性记录请结合该交接说明阅读。
+
 A模块文档：[交付范围与技术契约](docs/A_DELIVERY.md)、[B/D接入说明](docs/A_INTEGRATION.md)、[地图服务配置](docs/A_MAP_SETUP.md)、[验证报告](docs/A_TEST_REPORT.md)。交付分支feat/a-data-storage包含业务后端基线8f1e804，变更入口为[PR #2](https://github.com/ljllynn126/travel-council/pull/2)。后端最近124项回归通过；真实模型、前端/真机及多人流程需联合验收。
 
 面向 1–6 人、1–5 天、1–5 座城市短途旅行的微信小程序课程项目。
