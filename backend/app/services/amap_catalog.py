@@ -218,9 +218,13 @@ class AmapCatalogClient:
         data = self._get("direction/transit/integrated" if mode == "transit" else "direction/" + mode, params)
         try:
             paths = data["route"]["transits" if mode == "transit" else "paths"]
+            if not isinstance(paths, list):
+                raise ValueError("路线集合格式无效")
             if not paths:
-                raise MapDataError("地图没有返回该条件下的路线", code="no_route")
+                raise MapDataError("供应商未返回该条件下的路线，未证明其他方式或时间不可达", code="no_route")
             path = paths[0]
+            if path.get("duration") in (None, "", []):
+                raise MapDataError("缺少交通耗时，无法验证该路段时序；不表示已确认不可达", code="route_duration_missing")
             seconds = float(path["duration"])
             if seconds <= 0:
                 raise ValueError("无效耗时")
@@ -246,11 +250,10 @@ class AmapCatalogClient:
                          entrance_coordinates_used=bool(origin.exit_location or origin.entrance_location or destination.entrance_location),
                          sources=[Evidence(url=ROUTE_DOC, checked_on=today, note="高德路线查询返回的首个方案；秒向上取整为分钟，属于路网预测")],
                          notes="实时查询到的供应商预测，不是实测保证。驾车费用不将整车收费换算为人均；未知费用、步行保持null。")
+        except MapDataError:
+            raise
         except (KeyError, IndexError, TypeError, ValueError, OverflowError, AttributeError):
-            # Keep no-route distinct from invalid response fields.
-            if isinstance(paths if 'paths' in locals() else None, list) and not paths:
-                raise MapDataError("地图没有返回该条件下的路线", code="no_route") from None
-            raise MapDataError("地图路线不存在或字段无效，本批数据未导入", code="invalid_route") from None
+            raise MapDataError("地图路线响应字段无效，本批数据未导入", code="invalid_route") from None
 
     @staticmethod
     def _route_option(path, mode, index):

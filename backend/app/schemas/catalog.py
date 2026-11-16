@@ -92,7 +92,7 @@ class Poi(CatalogModel):
     latitude: float | None = Field(default=None, ge=-90, le=90)
     coordinate_system: Literal["GCJ-02", "WGS84"] | None = None
     timezone: str = "Asia/Shanghai"
-    ticket_cny: float | None = Field(default=None, ge=0)
+    ticket_cny: float | None = Field(default=None, ge=0, description="基础门票CNY/人；0=有依据的免费，null=未知；结合核实日期使用")
     ticket_checked_on: date | None = None
     suggested_minutes: int | None = Field(default=None, gt=0)
     walking_minutes: int | None = Field(default=None, ge=0)
@@ -147,7 +147,7 @@ class RouteOption(CatalogModel):
     distance_meters: int | None = Field(default=None, ge=0)
     walking_minutes: int | None = Field(default=None, ge=0)
     max_continuous_walking_minutes: int | None = Field(default=None, ge=0)
-    cost_cny: float | None = Field(default=None, ge=0)
+    cost_cny: float | None = Field(default=None, ge=0, description="该交通方案费用CNY/人；null=未知，0不是缺失值占位；不含景区门票")
     segments: list[TravelSegment] = Field(default_factory=list)
 
 
@@ -158,7 +158,7 @@ class Route(CatalogModel):
     duration_minutes: int | None = Field(default=None, gt=0)
     walking_minutes: int | None = Field(default=None, ge=0)
     distance_meters: int | None = Field(default=None, ge=0)
-    cost_cny: float | None = Field(default=None, ge=0)
+    cost_cny: float | None = Field(default=None, ge=0, description="该路段费用CNY/人；null=未知，0不是缺失值占位；预测性质见quality")
     quality: Literal["verified", "estimated", "unknown"]
     valid_from: date
     valid_until: date

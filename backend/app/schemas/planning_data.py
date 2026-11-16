@@ -57,6 +57,11 @@ class PlanningDataRequest(CatalogModel):
 
 
 class DataIssue(CatalogModel):
+    """blocking prevents accepting the unchanged request; retryable only flags transient I/O.
+
+    code + field + place_key/leg_index identify the affected fact. A failed query
+    is not evidence of closure or of global physical unreachability.
+    """
     code: str
     message: str
     place_key: str | None = None
@@ -69,7 +74,7 @@ class DataIssue(CatalogModel):
 class OpeningAssessment(CatalogModel):
     visit_date: date
     status: Literal["known", "closed", "unknown"]
-    windows: list[tuple[str, str]] | None = None
+    windows: list[tuple[str, str]] | None = None  # []=closed; None=unknown.
     last_entry: str | None = None
     quality: Literal["reviewed", "provider_reported", "unknown"] = "unknown"
     reason: str

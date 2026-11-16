@@ -10,7 +10,7 @@ from app.repositories.sqlite_repository import SQLiteRepository
 from app.repositories.catalog_repository import CatalogRepository
 from app.repositories.planning_data_repository import PlanningDataRepository
 from app.schemas.catalog import CatalogImport, Poi, OpeningRule, Route
-from app.schemas.planning_data import PlaceQuery, PlanningDataRequest
+from app.schemas.planning_data import PlaceQuery, PlanningDataRequest, LegQuery
 from app.services.amap_catalog import AmapCatalogClient, MapDataError
 from app.services.map_data_service import MapDataService
 from app.services.map_usage import MapUsage, MapUsageLimit
@@ -369,3 +369,90 @@ def test_opening_keeps_all_daily_windows_and_rejects_partial_area_rules():
     assert result.windows == [('09:00','12:00'),('14:00','17:00')] and result.last_entry == '16:00'
     p.opening_hours_text = "周一至周日09:00-17:00(部分区域延时服务17:00-19:00)"
     assert opening_for_date(p,NOW.date()).status == 'unknown'
+
+
+@pytest.mark.parametrize('value,age,required,usable', [
+    (0,0,True,True), (30,0,True,True), (None,None,True,False),
+    (None,None,False,False), (0,40,True,False),
+])
+def test_planning_price_zero_unknown_and_expired_are_distinct(repo,value,age,required,usable):
+    checked = NOW.date()-timedelta(days=age) if age is not None else None
+    p = poi(ticket_cny=value,ticket_checked_on=checked)
+    catalog = CatalogRepository(repo)
+    catalog.import_catalog(CatalogImport(pois=[p]))
+    req = request()
+    req.places[0].required_fields = ['coordinates','ticket'] if required else ['coordinates']
+    bundle = PlanningDataService(repo).prepare(req)
+    selected = bundle.places[0]
+    assert selected.selected.ticket_cny == (value if usable else None)
+    assert selected.field_quality['ticket'] == ('maintained' if usable else 'unknown')
+    assert selected.candidates == [selected.selected]
+    price_issues = [i for i in bundle.issues if i.field == 'ticket']
+    if usable:
+        assert price_issues == []
+    else:
+        assert len(price_issues) == 1 and price_issues[0].blocking == required
+    assert bundle.status == ('needs_data' if required and not usable else 'ready')
+    assert catalog.get_poi(p.id).ticket_cny == value  # Historical catalog is unchanged.
+
+
+@pytest.mark.parametrize('closed,required',[(False,True),(False,False),(True,True),(True,False)])
+def test_opening_unknown_and_closed_have_distinct_blocking_rules(repo,closed,required):
+    rule = OpeningRule(valid_from=NOW.date(),valid_until=NOW.date()+timedelta(days=2),
+                       weekly={NOW.isoweekday():[]}) if closed else None
+    CatalogRepository(repo).import_catalog(CatalogImport(pois=[poi(opening=rule)]))
+    req = request()
+    req.places[0].required_fields = ['coordinates','opening'] if required else ['coordinates']
+    bundle = PlanningDataService(repo).prepare(req)
+    assessment = bundle.places[0].opening
+    assert assessment.status == ('closed' if closed else 'unknown')
+    assert assessment.windows == ([] if closed else None)
+    issue = next(i for i in bundle.issues if i.field == 'opening')
+    assert issue.code == ('place_closed' if closed else 'missing_field')
+    assert issue.blocking == (closed or required)
+
+
+@pytest.mark.parametrize('failure,expected_code',[
+    ('missing_duration','route_duration_missing'), ('empty_routes','no_route'), ('network','network_error')])
+def test_transport_missing_duration_no_result_and_network_failure_are_distinct(repo,failure,expected_code):
+    points = [poi(),poi('天安门广场','amap:B00002')]
+    CatalogRepository(repo).import_catalog(CatalogImport(pois=points))
+    def handler(r):
+        if r.url.path.endswith('place/detail'):
+            ident = r.url.params['id']
+            return httpx.Response(200,json={'status':'1','pois':[raw(identifier=ident)]})
+        if failure == 'network':
+            raise httpx.ConnectError('test-network',request=r)
+        paths = [] if failure == 'empty_routes' else [{'distance':'1000'}]
+        return httpx.Response(200,json={'status':'1','route':{'paths':paths}})
+    port = PlanningDataService(repo,AmapCatalogClient('test',transport=httpx.MockTransport(handler)))
+    req = request(allow_online=True)
+    req.places.append(PlaceQuery(key='square',city='北京',query='天安门广场',required_fields=['coordinates']))
+    req.legs = [LegQuery(from_key='palace',to_key='square',mode='driving')]
+    bundle = port.prepare(req)
+    assert bundle.status == 'needs_data' and bundle.legs[0].status == 'unavailable'
+    issue = next(i for i in bundle.issues if i.leg_index == 0)
+    assert issue.code == expected_code and issue.blocking
+    assert issue.retryable == (failure == 'network')
+    if failure == 'missing_duration':
+        assert issue.field == 'duration_minutes'
+
+
+@pytest.mark.parametrize('duration',[None,10])
+def test_cached_route_missing_duration_blocks_but_unknown_fare_is_advisory(repo,duration):
+    a,b = poi(),poi('天安门广场','amap:B00002')
+    route = Route(from_poi_id=a.id,to_poi_id=b.id,mode='driving',duration_minutes=duration,quality='estimated',
+                  valid_from=NOW.date(),valid_until=NOW.date(),provider='amap',observed_at=NOW,
+                  service_date=NOW.date(),origin_location_used=(a.longitude,a.latitude),
+                  destination_location_used=(b.longitude,b.latitude),sources=a.sources)
+    CatalogRepository(repo).import_catalog(CatalogImport(pois=[a,b],routes=[route]))
+    req = request()
+    req.places.append(PlaceQuery(key='square',city='北京',query=b.name,required_fields=['coordinates']))
+    req.legs = [LegQuery(from_key='palace',to_key='square',mode='driving')]
+    bundle = PlanningDataService(repo).prepare(req)
+    issue = next(i for i in bundle.issues if i.leg_index == 0)
+    if duration is None:
+        assert bundle.status == 'needs_data' and issue.code == 'route_duration_missing' and issue.blocking
+    else:
+        assert bundle.status == 'ready' and issue.code == 'missing_field' and issue.field == 'cost_cny' and not issue.blocking
+        assert bundle.legs[0].route.cost_cny is None

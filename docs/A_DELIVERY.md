@@ -2,8 +2,8 @@
 
 | 项目 | 内容 |
 |---|---|
-| 文档版本 | 1.0 |
-| 更新日期 | 2026-11-13 |
+| 文档版本 | 1.1 |
+| 更新日期 | 2026-11-16 |
 | 交付分支 | `feat/a-data-storage` |
 | 变更入口 | [PR #2](https://github.com/ljllynn126/travel-council/pull/2) |
 | 业务后端基线 | 已包含 `8f1e804`；用户、旅行及业务流程沿用既有实现 |
@@ -81,7 +81,7 @@
 - 城市去“市”后缀，顺德区使用项目标签“顺德”；本地佛山筛选不自动包含顺德。省份规范为简称。
 - 坐标顺序为经度、纬度，必须同时标注坐标系；地图路径查询要求GCJ-02。
 - 摘要耗时使用分钟，segments.duration_seconds使用秒；距离为米，费用为CNY人均。未知驾车成本不能由整车费用推成人均费用。
-- null表示未知；0仅表示有依据的零值。营业窗口[]表示关闭，null或缺日期表示未知。
+- null表示未知；0仅表示有依据的该项零值，不能用作未知价格占位。免费范围限对应基础门票或该路段费用；预测费用保留quality，不作为未来免费保证。营业窗口[]表示关闭，null或缺日期表示未知。
 - observed_at是地点观察时间，details_observed_at是详情观察时间。ticket_checked_on和walking_checked_on分别约束票价及馆内步行证据。
 - suggested_minutes为项目规划建议；地图路线quality=estimated，不标为实测或verified。
 
@@ -147,11 +147,15 @@ PlanningDataBundle包含schema_version、request_hash、request、created_at、s
 
 地点结果状态为resolved/ambiguous/not_found/unavailable，包含最多8个候选、选定Poi、匹配依据、日期营业及field_quality。not_found仅表示本次有界检索无可靠匹配。
 
-路段状态为available/unavailable/unresolved/unsupported。Route摘要保持供应商首个方案；alternatives最多5个，包含分段、总步行、可计算的最长连续步行及公交线路/站点。一个公交段内多条线路为可替代线路，不是依次换乘顺序；缺失时长保持null。
+路段状态为available/unavailable/unresolved/unsupported。unavailable表示无法提供可用结果，不代表已确认不可达；缺交通耗时返回route_duration_missing并阻塞，空路线返回no_route并限定为该次查询条件。Route摘要保持供应商首个方案；alternatives最多5个，包含分段、总步行、可计算的最长连续步行及公交线路/站点。一个公交段内多条线路为可替代线路，不是依次换乘顺序；缺失时长保持null。
 
-issues包含code、message、place_key、leg_index、field、blocking、retryable。调用方先处理blocking项，不将局部成功转为整体成功。常见问题类型包括missing_key、invalid_selection、no_reliable_match、missing_field、place_closed、no_route、network_error、permission_denied、quota_exceeded、project_budget、request_budget及offline_route_missing。
+issues包含code、message、place_key、leg_index、field、blocking、retryable。调用方先处理blocking项，不将局部成功转为整体成功。常见问题类型包括missing_key、invalid_selection、no_reliable_match、missing_field、place_closed、no_route、network_error、permission_denied、quota_exceeded、project_budget、request_budget、route_duration_missing及offline_route_missing。
+
+问题类型、blocking/retryable、费用及业务处理要求以[接入说明第3.3–3.4节](A_INTEGRATION.md#33-费用字段契约)为准。费用、营业和交通状态不能互相替代；服务错误不能推导闭馆或全局不可达。
 
 ### 4.4 幂等与证据边界
+
+新规划视图中，核实日期无效的门票值归一化为null；目录中保留历史原值。已有供数包保持不可变，消费时仍须检查字段质量及问题。
 
 供数包以(trip_id, run_id, request_hash)唯一，哈希覆盖规范化完整请求。相同请求重放返回原包；目录更新或首次结果不完整都不会覆盖已有证据。需要重取证时显式增加revision，并比较来源和时间。
 
@@ -233,7 +237,7 @@ review-opening只录入未来30天内的指定日期；link只用于已核实实
 
 ## 8. 验证与已知限制
 
-2026-11-13验证记录为后端109项通过，目录离线6项、供数离线4项通过；受控真实联网7项检查通过。网络失败、重试、缺失值及具体参数见 [测试报告](A_TEST_REPORT.md)。
+2026-11-16验证记录为后端124项通过，目录离线6项、供数离线4项通过；2026-11-13受控真实联网7项检查通过。网络失败、重试、缺失值及具体参数见 [测试报告](A_TEST_REPORT.md)。
 
 | 限制 | 集成要求 |
 |---|---|

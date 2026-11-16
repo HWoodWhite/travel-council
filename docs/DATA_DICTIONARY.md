@@ -31,7 +31,7 @@ Poi新增details_observed_at、aliases、parent_poi_id、entrance_location/exit_
 
 快照保留旅行、正式需求、上一版计划及对应反馈、协商、基础/目标版本、运行/请求ID和未提交成员ID。与运行记录、旅行状态一起提交；新worker使用快照，历史任务没有的快照不伪造回填。
 
-目录JSON字段以 `schemas/catalog.py` 为准：来源和核实日期必填；未知数值为null；开放窗口采用ISO星期1–7及日期例外，缺星期表示未知，空窗口表示关闭。周历和路线有维护有效期；每个地点带时区；当前事实适配只支持Asia/Shanghai。交通质量为verified/estimated/unknown，费用CNY人均，耗时分钟，坐标须与坐标系一起提供。
+目录JSON字段以 `schemas/catalog.py` 为准：来源和核实日期必填；未知数值为null；开放窗口采用ISO星期1–7及日期例外，缺星期表示未知，空窗口表示关闭。周历和路线有维护有效期；每个地点带时区；当前事实适配只支持Asia/Shanghai。交通质量为verified/estimated/unknown，费用0为有依据的该项零金额、null为未知；费用CNY人均，耗时分钟，坐标须与坐标系一起提供。
 
 完整说明、数据来源与覆盖限制见[A交付](A_DELIVERY.md)。
 
@@ -169,7 +169,7 @@ OpenID 只存在 SQLite，不属于 API `User`。客户端不会获得微信 `se
 | `TimelineNode` | `id`；`type`；`city`；`title`；`start_time`；`end_time`；`estimated_cost`；`description`；`inspirations` |
 | `InspirationLink` | `platform`；`title`；`source_url`；`cover_url` |
 
-`TimelineNode.type` 仅允许 `poi`、`intercity_transport`、`meal`、`rest`。`estimated_cost` 默认 0。时间字段是字符串，Pydantic 本身不校验格式；Validator 按 `HH:mm` 解析。
+`TimelineNode.type` 仅允许 `poi`、`intercity_transport`、`meal`、`rest`。`estimated_cost` 默认 0；该默认不代表A的未知费用已确认免费。B不能通过省略字段或null转0来绕过未知价格；硬预算处理见[A接入费用契约](A_INTEGRATION.md#33-费用字段契约)。时间字段是字符串，Pydantic 本身不校验格式；Validator 按 `HH:mm` 解析。
 
 `InspirationLink.platform` 仅允许 `xiaohongshu`、`other`，默认 `xiaohongshu`；当前内容来自固定 JSON，没有真实抓取或平台 API。
 

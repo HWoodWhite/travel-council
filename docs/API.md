@@ -16,11 +16,11 @@
 | GET | `/api/catalog/pois/{poi_id}/visit?date=2026-11-16` | OpeningAssessment；known/closed/unknown，非法日期422 |
 | GET | `/api/catalog/coverage` | 实际数量、地区分布、城市/坐标完整度及地图配置状态，不含Key |
 
-`sources` 包含来源URL、checked_on及字段核实说明。地点门票 `ticket_cny`、路线 `duration_minutes/walking_minutes/cost_cny` 为 null 时表示未知；`quality=estimated` 表示估算，不能展示为已经实测。所有费用为CNY人均，所有耗时为分钟，路线区分方向。前端不得把未知转换成0。
+`sources` 包含来源URL、checked_on及字段核实说明。0表示有依据的该项零费用，不作为未知占位。地点门票 `ticket_cny`、路线 `duration_minutes/walking_minutes/cost_cny` 为 null 时表示未知；`quality=estimated` 表示估算，不能展示为已经实测。所有费用为CNY人均，所有耗时为分钟，路线区分方向。前端不得把未知转换成0；基础免费范围及estimated交通票价需结合来源、日期和quality显示。
 
 全国官方名录的`city/address`也可能为null；`province/scenic_grade`提供地区及等级，`provider/provider_id`记录来源标识。地图可补`adcode/opening_hours_text`，营业原文不直接等于严格日期周历。路线的`observed_at`带时区，`service_date/departure_time`记录出发日期和指定时间，缓存须同时核对这些参数和交通方式。按交付流程初始化的库包含5347条官方记录及7条细化样本；初始化不会自动填充地图坐标，不能只读取第一页作为全部结果。
 
-A另提供内部Python统一供数`PlanningDataService.prepare_for_run(trip_id,run_id,request)`，无需新增公共写接口。它可显式联网，返回候选、日期营业、交通方案/分段和逐项失败；模型在schemas/planning_data.py，`scripts/prepare_data.py schema`可生成当前JSON Schema。公共目录查询全部不联网，路线列表可能包含旧观察，使用前须判断时效。供数、状态、预算及事实适配限制见[A正式交付](A_DELIVERY.md)，接入步骤见[A_INTEGRATION](A_INTEGRATION.md)。
+A另提供内部Python统一供数`PlanningDataService.prepare_for_run(trip_id,run_id,request)`，无需新增公共写接口。它可显式联网，返回候选、日期营业、交通方案/分段和逐项失败；模型在schemas/planning_data.py，`scripts/prepare_data.py schema`可生成当前JSON Schema。公共目录查询全部不联网，路线列表可能包含旧观察，使用前须判断时效。供数、状态、预算及事实适配限制见[A正式交付](A_DELIVERY.md)；费用、问题类型和blocking处理要求见[A_INTEGRATION第3节](A_INTEGRATION.md#3-b规划服务接入)。
 
 > 更新：2026-11-13。C业务接口及A数据适配已实现；真实AI和前端联合验收待小组接入。详细示例见 [C 模块交接](C_BACKEND_HANDOFF.md)。
 

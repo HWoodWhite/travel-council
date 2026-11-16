@@ -1,6 +1,6 @@
 # 智游plan（Travel Council）
 
-A模块文档：[交付范围与技术契约](docs/A_DELIVERY.md)、[B/D接入说明](docs/A_INTEGRATION.md)、[地图服务配置](docs/A_MAP_SETUP.md)、[验证报告](docs/A_TEST_REPORT.md)。交付分支feat/a-data-storage包含业务后端基线8f1e804，变更入口为[PR #2](https://github.com/ljllynn126/travel-council/pull/2)。后端最近109项回归通过；真实模型、前端/真机及多人流程需联合验收。
+A模块文档：[交付范围与技术契约](docs/A_DELIVERY.md)、[B/D接入说明](docs/A_INTEGRATION.md)、[地图服务配置](docs/A_MAP_SETUP.md)、[验证报告](docs/A_TEST_REPORT.md)。交付分支feat/a-data-storage包含业务后端基线8f1e804，变更入口为[PR #2](https://github.com/ljllynn126/travel-council/pull/2)。后端最近124项回归通过；真实模型、前端/真机及多人流程需联合验收。
 
 面向 1–6 人、1–5 天、1–5 座城市短途旅行的微信小程序课程项目。
 
@@ -70,7 +70,7 @@ travel-council/
 - 微信开发者工具。
 - Git。
 
-首次安装推荐直接使用项目脚本：
+macOS/Linux首次安装可使用项目脚本：
 
 ```bash
 ./scripts/setup.sh
@@ -98,11 +98,16 @@ cd miniapp
 npm ci
 ```
 
-Windows PowerShell 启用虚拟环境时使用：
+Windows PowerShell从仓库根目录安装或更新后端环境：
 
 ```powershell
-backend\.venv\Scripts\Activate.ps1
+# 首次创建；已有backend/.venv时跳过。
+py -3 -m venv backend/.venv
+backend/.venv/Scripts/python.exe -m pip install -r backend/requirements.txt
+backend/.venv/Scripts/python.exe -c "from zoneinfo import ZoneInfo; print(ZoneInfo('Asia/Shanghai'))"
 ```
+
+预期输出Asia/Shanghai。requirements显式包含tzdata，用于Windows及缺少系统IANA数据库的环境；已有环境也需更新依赖并重启后端/校验进程。使用同一虚拟环境Python安装与启动，无需激活脚本。平台依据见[Python zoneinfo文档](https://docs.python.org/3/library/zoneinfo.html#data-sources)。
 
 不要把 `node_modules/`、`backend/.venv/` 或本机 `.env` 提交到 Git。
 

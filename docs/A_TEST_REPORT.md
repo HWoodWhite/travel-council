@@ -2,11 +2,11 @@
 
 | 项目 | 记录 |
 |---|---|
-| 验证日期 | 2026-11-13，Asia/Hong_Kong |
-| 实现基线 | 916e446；后续文档变更不包含运行代码变更 |
-| 环境 | macOS，Python3.12，项目backend/.venv |
+| 验证日期 | 2026-11-16，Asia/Hong_Kong |
+| 验证实现 | feat/a-data-storage，含跨平台时区依赖及费用/问题语义修正；以本文所在提交为准 |
+| 环境 | macOS、Python3.12、tzdata 2026.6；另在独立进程禁用系统时区数据库验证回退 |
 | 范围 | 数据服务、持久化、升级及既有后端回归；受控地图联网 |
-| 结果 | 后端109 passed，1 warning；目录离线6项、供数离线4项通过；受控联网7项检查通过 |
+| 结果 | 后端124 passed，1 warning；目录离线6项、供数离线4项通过；2026-11-13受控联网7项检查通过 |
 | 未覆盖 | 真实LLM、正式前端/微信真机、多人业务联合验收及多实例部署 |
 
 ## 1. 离线回归
@@ -22,11 +22,13 @@ pytest使用内存或临时库，CLI验收默认独立.cache数据库；不依�
 | 范围 | 检查内容 |
 |---|---|
 | 既有业务兼容 | 登录、旅行、需求、反馈、版本、确认、人工编辑及权限/校验回归 |
+| 跨平台时区 | PYTHONTZPATH为空时仅依赖tzdata加载Asia/Shanghai，并调用事实适配；无实际Windows主机联调结论 |
 | 官方目录 | 5347条快照、SHA、完整导入、重复导入、筛选分页、地名/省份规范及重连 |
 | 数据模型 | 时间窗口、坐标系、负值/NaN、重复键、null与零值语义 |
 | 存储 | 原子回滚、输入冻结、任务幂等、旧库升级1–5、DDL故障回滚、修订冲突及嵌套写保护 |
 | 地图适配 | 分页、超时/权限/配额、有限重试、错误脱敏、缺字段、交通方案/分段及单位转换 |
-| 规划供数 | 消歧、显式选择、字段要求、日期规则、任务范围、不可变包与重放 |
+| 规划供数 | 消歧、显式选择、字段要求、未知营业/关闭、缺耗时/空路线/网络错误、任务范围与证据重放 |
+| 费用 | 有效0元、已知收费、未知、过期0元；必需/可选字段的blocking；未知路段费用不补0 |
 | 数据一致性 | 营业原文不错误续期、导航坐标变化使缓存失效、关联冲突不覆盖原地点 |
 | 用量与维护 | 双连接预算、跨月、请求间隔、重试计数、一致备份及WAL |
 | HTTP | 认证、分页、404/422、只读边界及日期判断 |
@@ -37,6 +39,10 @@ pytest使用内存或临时库，CLI验收默认独立.cache数据库；不依�
 
 | 场景 | 对应测试 | 预期 |
 |---|---|---|
+| 无系统IANA数据库 | test_backend_facts_work_without_system_timezone_database | tzdata加载Asia/Shanghai为UTC+8，事实适配正常 |
+| 票价0/null/过期 | test_planning_price_zero_unknown_and_expired_are_distinct | 仅有效核实金额可用；过期规划视图为null，目录历史不变 |
+| 未知营业与闭馆 | test_opening_unknown_and_closed_have_distinct_blocking_rules | 未知按required_fields阻塞；闭馆始终阻塞 |
+| 缺耗时、无路线、网络失败 | test_transport_missing_duration_no_result_and_network_failure_are_distinct | 三种code分开，均不宣称全局不可达 |
 | 新详情未返回营业原文 | test_new_detail_without_hours_does_not_renew_old_opening | 旧供应商原文清空，人工票价/周历保留 |
 | 地点导航入口变化 | test_route_cache_is_invalidated_when_navigation_point_changes | 离线不命中旧缓存，在线重查新坐标 |
 | 高德ID已关联其他实体 | test_enrichment_rejects_conflicting_reviewed_link_before_writing | 联网/写入前拒绝，原地点不变 |
@@ -45,6 +51,8 @@ pytest使用内存或临时库，CLI验收默认独立.cache数据库；不依�
 | 规划provider调用数据服务 | test_c_task_context_can_bind_a_evidence_and_publish_mock_plan | 数据绑定业务run，测试计划由业务层校验发布 |
 
 最后一项使用测试规划器，未调用真实语言模型。完整用例位于backend/tests。
+
+Windows兼容性采用缺少系统数据库的独立进程验证：PYTHONTZPATH=""，确认TZPATH为空、tzdata可加载UTC+8，并执行CatalogService.facts_for_plan。另以PYTHONTZPATH为空运行全套后端回归，124项通过；目录离线6项、供数离线4项通过，无高德请求。该验证覆盖时区依赖回退，未替代Windows原机联调；接收环境仍应在实际解释器中安装requirements并复测校验服务。
 
 ## 3. 真实地图观测
 

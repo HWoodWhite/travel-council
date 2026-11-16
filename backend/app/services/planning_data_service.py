@@ -94,7 +94,6 @@ class PlanningDataService:
                             poi = self.maps.enrich_poi(poi.id, "amap:" + poi.provider_id)
                         except MapDataError as error:
                             issue(error.code, str(error), place=query.key, field="details", blocking=False, retryable=error.retryable)
-                    resolution.selected = poi
                     assessment = opening_for_date(poi, query.visit_date or request.visit_date)
                     resolution.opening = assessment
                     today = datetime.now(ZoneInfo("Asia/Shanghai")).date()
@@ -108,6 +107,10 @@ class PlanningDataService:
                                  "indoor_walking": "maintained" if poi.walking_minutes is not None and fresh_review(poi.walking_checked_on) else "unknown",
                                  "accessibility": "unknown", "dietary": "unknown", "reservation": "unknown"}
                     resolution.field_quality = qualities
+                    # The planning view must not expose an expired price as current.
+                    # Keep the historical value in the catalog, not as an actionable quote.
+                    resolution.selected = poi if qualities["ticket"] != "unknown" else poi.model_copy(update={"ticket_cny": None})
+                    resolution.candidates = [resolution.selected]
                     for field, quality in qualities.items():
                         if quality == "unknown":
                             issue("missing_field", assessment.reason if field == "opening" else "缺少可靠数据，未填写0或由模型推断",
@@ -148,11 +151,18 @@ class PlanningDataService:
                     route = self.maps.route(chosen[leg.from_key].id, chosen[leg.to_key].id, mode=leg.mode,
                                             service_date=(leg.service_date or request.visit_date).isoformat(), departure_time=leg.departure_time)
                 after = self.maps.client.request_count if self.maps.client else 0
+                if route.duration_minutes is None:
+                    results.append(LegResult(index=index, status="unavailable", route=route, cache_hit=after == before))
+                    issue("route_duration_missing", "缺少交通耗时，无法验证该路段时序；不表示已确认不可达", leg=index, field="duration_minutes")
+                    continue
                 results.append(LegResult(index=index, status="available", route=route, cache_hit=after == before))
+                if route.cost_cny is None:
+                    issue("missing_field", "该路段费用未知，不能按0计入预算", leg=index, field="cost_cny", blocking=False)
                 issue("transport_estimate", "地图提供路网预测，不保证未来实际耗时/票价", leg=index, blocking=False)
             except MapDataError as error:
                 results.append(LegResult(index=index, status="unavailable"))
-                issue(error.code, str(error), leg=index, retryable=error.retryable)
+                issue(error.code, str(error), leg=index,
+                      field="duration_minutes" if error.code == "route_duration_missing" else None, retryable=error.retryable)
         if any(p.status == "ambiguous" for p in resolutions):
             status = "needs_clarification"
         elif not chosen:
