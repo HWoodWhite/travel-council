@@ -2,7 +2,7 @@
 
 | 项目 | 内容 |
 |---|---|
-| 文档版本 | 1.1 |
+| 文档版本 | 1.2 |
 | 更新日期 | 2026-11-16 |
 | 交付分支 | `feat/a-data-storage` |
 | 变更入口 | [PR #2](https://github.com/ljllynn126/travel-council/pull/2) |
@@ -142,16 +142,16 @@ PlanningDataBundle包含schema_version、request_hash、request、created_at、s
 |---|---|---|
 | ready | 本次显式必需数据齐备且无阻塞 | 进入规划与业务校验，保留质量及非阻塞提示 |
 | needs_clarification | 地点存在歧义 | 显示候选并保存明确选择 |
-| needs_data | 地点已选择但有必需字段缺失、关闭或交通不可用等阻塞 | 补证、调整日期/路段或发起业务协商 |
+| needs_data | 地点已选择但有必需字段缺失、关闭或交通不可用等阻塞 | 区分缺证据与冲突；可按接入规则试生成待核实草案，或补证/调整条件 |
 | unavailable | 无可靠选定地点，或整体不可用 | 补充名称/地址、调整来源或按错误类型重试 |
 
 地点结果状态为resolved/ambiguous/not_found/unavailable，包含最多8个候选、选定Poi、匹配依据、日期营业及field_quality。not_found仅表示本次有界检索无可靠匹配。
 
 路段状态为available/unavailable/unresolved/unsupported。unavailable表示无法提供可用结果，不代表已确认不可达；缺交通耗时返回route_duration_missing并阻塞，空路线返回no_route并限定为该次查询条件。Route摘要保持供应商首个方案；alternatives最多5个，包含分段、总步行、可计算的最长连续步行及公交线路/站点。一个公交段内多条线路为可替代线路，不是依次换乘顺序；缺失时长保持null。
 
-issues包含code、message、place_key、leg_index、field、blocking、retryable。调用方先处理blocking项，不将局部成功转为整体成功。常见问题类型包括missing_key、invalid_selection、no_reliable_match、missing_field、place_closed、no_route、network_error、permission_denied、quota_exceeded、project_budget、request_budget、route_duration_missing及offline_route_missing。
+issues包含code、message、place_key、leg_index、field、blocking、retryable。blocking表示当前供数完整性，不直接决定待核实草案或最终确认的业务权限；调用方按类型处理问题，不将局部成功转为整体成功。常见问题类型包括missing_key、invalid_selection、no_reliable_match、missing_field、place_closed、no_route、network_error、permission_denied、quota_exceeded、project_budget、request_budget、route_duration_missing及offline_route_missing。
 
-问题类型、blocking/retryable、费用及业务处理要求以[接入说明第3.3–3.4节](A_INTEGRATION.md#33-费用字段契约)为准。费用、营业和交通状态不能互相替代；服务错误不能推导闭馆或全局不可达。
+问题类型、blocking/retryable、费用及草案处理要求以[接入说明第3.3–3.5节](A_INTEGRATION.md#33-费用字段契约)为准。已知费用可单独求小计，但未知项目必须保留，不能据此证明整趟未超预算。费用、营业和交通状态不能互相替代；服务错误不能推导闭馆或全局不可达。A不返回整趟费用合计或业务草案/最终确认状态，B/C需按实际排程及费用范围完成聚合与流转。
 
 ### 4.4 幂等与证据边界
 
