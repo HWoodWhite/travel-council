@@ -36,7 +36,9 @@ def test_plan_feedback_confirmation_manual_history_survive_reopen(tmp_path, monk
     service.execute_run(trip.id, run.id)
     plan = service.get_plan(trip.id, user).plan
     service.submit_feedback(trip.id, user, FeedbackPayload(plan_id=plan.id, decision="accept"))
-    service.confirm_plan(trip.id, user, ConfirmPlan(plan_id=plan.id))
+    preview = service.get_confirmation_preview(trip.id, user)
+    service.confirm_plan(trip.id, user, ConfirmPlan(
+        plan_id=plan.id, acknowledged_warnings=True, warnings_token=preview.warnings_token))
     edited = plan.model_copy(deep=True)
     edited.days[0].nodes[0].end_time = "11:30"
     service.update_manual_plan(trip.id, user, ManualPlanUpdate(plan_id=plan.id, expected_manual_revision=0, plan=edited))
@@ -49,6 +51,11 @@ def test_plan_feedback_confirmation_manual_history_survive_reopen(tmp_path, monk
         assert response.plan.days[0].nodes[0].end_time == "11:30"
         assert reopened.get_feedback(trip.id, user, own=True).decision == "accept"
         assert reopened.list_versions(trip.id, user)["confirmation"].unanimous is True
+        confirmation = reopened.list_versions(trip.id, user)["confirmation"]
+        assert confirmation.acknowledged_warnings is True
+        assert confirmation.warnings == preview.warnings
+        assert confirmation.warnings_token == preview.warnings_token
+        assert confirmation.manual_revision == 0
         assert reopened.start_run(trip.id, user, payload).id == run.id
         with reopened.store.transaction(trip.id) as (_, state):
             assert state.manual_history[0].days[0].nodes[0].end_time == "11:00"

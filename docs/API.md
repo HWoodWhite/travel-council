@@ -307,10 +307,17 @@ Authorization: Bearer <access_token>
 | GET | `/decisions` | 发起人查询问题及解读 |
 | POST | `/decisions/{id}/consensus` | 提交协商原文并创建解读任务，202 |
 | POST | `/decisions/{id}/confirm` | 确认指定 revision 的解读 |
-| POST | `/confirm` | 全员接受后确认，或二次确认后直接锁定 |
+| GET | `/confirmation-preview` | 发起人读取当前计划提示、manual_revision 和 warnings_token，无写入 |
+| POST | `/confirm` | 全员接受后确认，或二次确认后直接锁定；有提示时须明确接受提示 |
 | PUT | `/plans/current` | 确认后保存完整手工修改；校验失败不保存 |
 
 新业务错误为 `{"detail":{"code":"...","message":"..."}}`，422 校验错误可包含 issues。旧接口的字符串 detail 仍保留。真实旅行要求有效成员关系，权限不足 403，状态或过期版本 409。
+
+2026-11-16：最终确认有提示时，ConfirmPlan 增加 `acknowledged_warnings=true` 和预览返回的 `warnings_token`；缺少确认或 token 过期返回 409 `warning_acknowledgement_required`，detail 包含最新预览。确认记录保留提示快照，计划原提示不清除。直接锁定的 `acknowledged` 与此字段独立；成员反馈接口不变。弹窗、请求/响应样例及 B/D 修改说明见 [C 交接文档第 8 节](C_BACKEND_HANDOFF.md#8-最终确认前的提示2026-11-16)。
+
+### 费用状态
+
+Plan 响应新增只读 `cost_status`（unverified / not_assessed）、`budget_status`（undetermined / not_assessed）、`cost_warnings`。它们根据当前方案的费用警告计算，确认预览也返回同名字段。`unverified` 表示费用不完整；没有匹配警告也只表示尚未评估，不表示全程预算通过。Validator 返回 `cost_unverified` warning，原超预算 error 保留。金额未重算，用户确认后状态不自动变为已核实。详见 [C 交接文档第 9 节](C_BACKEND_HANDOFF.md#9-费用未核实状态2026-11-16)。
 
 ### 兼容 `/generate`
 

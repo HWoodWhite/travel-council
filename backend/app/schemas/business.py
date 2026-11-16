@@ -34,6 +34,19 @@ class ConfirmPlan(Command):
     expected_manual_revision: int = Field(default=0, ge=0)
     direct_lock: bool = False
     acknowledged: bool = False
+    acknowledged_warnings: bool = Field(default=False, strict=True)
+    warnings_token: str | None = None
+
+
+class ConfirmationPreview(BaseModel):
+    plan_id: str
+    manual_revision: int
+    warnings: list[str]
+    requires_warning_acknowledgement: bool
+    warnings_token: str
+    cost_status: Literal["unverified", "not_assessed"]
+    budget_status: Literal["undetermined", "not_assessed"]
+    cost_warnings: list[str]
 
 
 class ManualPlanUpdate(Command):
@@ -100,6 +113,10 @@ class ConfirmationRecord(BaseModel):
     user_id: str
     direct_lock: bool
     unanimous: bool
+    manual_revision: int = 0
+    acknowledged_warnings: bool = False
+    warnings: list[str] = Field(default_factory=list)
+    warnings_token: str | None = None
     confirmed_at: datetime = Field(default_factory=utc_now)
 
 

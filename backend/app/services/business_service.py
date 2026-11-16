@@ -1,4 +1,5 @@
 import hashlib
+import json
 import logging
 import os
 from uuid import uuid4
@@ -7,7 +8,7 @@ from ..repositories import sqlite_repository
 from ..repositories.business_store import BusinessStore
 from ..schemas import Plan, PlanResponse, PreferenceRecord, Trip
 from ..schemas.business import (
-    ConfirmationRecord, DecisionQuestion, DecisionRecord, FeedbackRecord,
+    ConfirmationPreview, ConfirmationRecord, DecisionQuestion, DecisionRecord, FeedbackRecord,
     RunView, StoredRun, utc_now,
 )
 from ..schemas.validation import ValidationFacts
@@ -304,6 +305,25 @@ class BusinessService:
             return {"version": version, "feedback": feedback,
                     "pending_member_ids": [m.id for m in trip.members if not any(f.user_id == m.id for f in feedback)]}
 
+    @staticmethod
+    def _confirmation_preview(plan, manual_revision):
+        # Display all published warnings: don't infer completeness from a zero
+        # price or silently discard a new A/B warning based on its wording.
+        warnings = list(dict.fromkeys(w.strip() for w in plan.warnings if w.strip()))
+        content = json.dumps([plan.id, manual_revision, warnings], ensure_ascii=False)
+        return ConfirmationPreview(
+            plan_id=plan.id, manual_revision=manual_revision, warnings=warnings,
+            requires_warning_acknowledgement=bool(warnings),
+            warnings_token=hashlib.sha256(content.encode("utf-8")).hexdigest(),
+            cost_status=plan.cost_status, budget_status=plan.budget_status,
+            cost_warnings=plan.cost_warnings,
+        )
+
+    def get_confirmation_preview(self, trip_id, user):
+        with self.store.transaction(trip_id) as (trip, state):
+            self._authorize(trip, user, organizer=True)
+            return self._confirmation_preview(self._current(state), state.manual_revision)
+
     def confirm_plan(self, trip_id, user, payload):
         with self.store.transaction(trip_id) as (trip, state):
             self._authorize(trip, user, organizer=True)
@@ -323,7 +343,19 @@ class BusinessService:
                     conflict("acknowledgement_required", "直接锁定需要二次确认 acknowledged=true")
             elif not unanimous:
                 conflict("not_unanimous", "尚未全员接受；协商后可使用直接锁定并二次确认")
-            state.confirmation = ConfirmationRecord(plan_id=plan.id, user_id=user.id, direct_lock=payload.direct_lock, unanimous=unanimous)
+            preview = self._confirmation_preview(plan, state.manual_revision)
+            if preview.warnings and (not payload.acknowledged_warnings or
+                                     payload.warnings_token != preview.warnings_token):
+                error = BusinessError(409, "warning_acknowledgement_required",
+                                      "请先查看行程提示，了解尚未核实的信息后再确认")
+                error.detail.update(preview.model_dump())
+                raise error
+            state.confirmation = ConfirmationRecord(
+                plan_id=plan.id, user_id=user.id, direct_lock=payload.direct_lock, unanimous=unanimous,
+                manual_revision=state.manual_revision,
+                acknowledged_warnings=bool(preview.warnings), warnings=preview.warnings,
+                warnings_token=preview.warnings_token if preview.warnings else None,
+            )
             trip.status = "confirmed"
             return state.confirmation
 
