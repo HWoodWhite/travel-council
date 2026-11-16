@@ -374,3 +374,31 @@ def test_estimated_and_verified_costs_are_distinguished():
     assert "AI 估算" in text and "午餐" in text
     node_sum = round(sum(n.estimated_cost for d in result.days for n in d.nodes), 2)
     assert result.estimated_cost_per_member == node_sum
+
+
+def test_multi_city_quota_keeps_later_cities():
+    guangzhou = [poi(f"gz-{i}", f"广州景点{i}", city="广州") for i in range(12)]
+    foshan = [poi("fs-zumiao", "佛山祖庙", city="佛山", ticket=5.0)]
+    all_pois = guangzhou + foshan
+    catalog = FakeCatalog(all_pois)
+    multi = trip([CityStop(city="广州", theme="文化"), CityStop(city="佛山", theme="岭南")])
+    provider = _provider(bundle(all_pois), bind_run=False, planner=None,
+                         catalog=catalog, pois=all_pois)
+    request = provider._build_request(context(trip=multi))
+    guangzhou_places = [p for p in request.places if p.city == "广州"]
+    foshan_places = [p for p in request.places if p.city == "佛山"]
+    assert foshan_places, "第二个城市应有景点进入规划输入"
+    assert len(guangzhou_places) <= 5
+
+
+def test_repair_keeps_expired_price_unverified():
+    raw = poi("gz-expired", "过期景点", ticket=10.0)
+    normalized = poi("gz-expired", "过期景点", ticket=None)
+    provider = _provider(bundle([normalized]), bind_run=False, planner=None,
+                         catalog=FakeCatalog([raw]), pois=[normalized])
+    plan = provider.generate(context())
+    assert any("费用待核实" in w for w in plan.warnings)
+    repaired = provider.repair(context(), plan,
+                               [ValidationIssue(code="schedule_overlap", severity="error", message="时间重叠")])
+    assert any("费用待核实" in w for w in repaired.warnings)
+    assert all(n.estimated_cost == 0.0 for d in repaired.days for n in d.nodes if n.poi_id)

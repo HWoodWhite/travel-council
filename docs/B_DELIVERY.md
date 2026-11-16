@@ -2,11 +2,11 @@
 
 | 项目 | 内容 |
 |---|---|
-| 交付日期 | 2026-11-16（第四批：按 C 的 4 条联调反馈 + C 第 8/9 节更新修改） |
-| 集成基线 | `feat/b-ai-planning`，基于 `feat/a-data-storage` @ `bee981e`；A 已更新到 `309a376`、C 已更新到 `26bb10b`、D 已更新到 `00bd0bf`，本批未合并（集成顺序由负责人安排） |
-| 本轮修复 | ① 费用总额 = 节点之和（不沿用模型编造的总额），区分「目录核实票价 / AI 估算 / 未知未计入」；② 按 poi_id 强制节点城市为目录城市；③ 选项歧义无明确 ID 时不取第一个、继续澄清；④ repair 改用 catalog 真实票价与城市 |
+| 交付日期 | 2026-11-16（第五批：按 C 联调反馈修 2 处） |
+| 集成基线 | `feat/b-ai-planning`，基于 `feat/a-data-storage` @ `bee981e`；A/C/D 已分别更新到 `309a376` / `26bb10b` / `00bd0bf`，仍未合并（集成顺序由负责人安排） |
+| 本轮修复 | ① 多城市按城市配额分配规划输入名额，避免第一个城市占满 10 个、后面城市无景点；② repair 复用 generate 的供数归一化票价，过期/未知票价不再被原始目录读回并计入费用 |
 | 新增依赖 | 无 |
-| 验证状态 | 后端 139 passed；离线与真实在线 smoke 均 `ok: true` 且费用口径一致；前端类型检查通过 |
+| 验证状态 | 后端 141 passed；离线与真实在线 smoke 均 `ok: true`；前端类型检查通过 |
 
 ## 1. 改动文件
 
@@ -68,14 +68,14 @@ app.include_router(b_review_router)
 
 ## 6. 与 A 供数、费用与数据问题的约定
 
-- **多城市（修 B2）**：`_build_request()` 遍历 `trip.cities` 分别取目录 POI，`PlaceQuery.city` 用各自城市；`_compose()` 按 `CityStop.day_start/day_end`（或顺序）决定每天城市，节点 `city` 与该地点目录城市一致，不再按天轮换标签导致「广州景点标成佛山」。
+- **多城市（修 B2 + C 反馈 1）**：`_build_request()` 遍历 `trip.cities` 分别取目录 POI，并给每城市分配 `quota = max(1, 10 // 城市数)` 名额，避免第一个城市占满 10 个、后面城市没有景点；`PlaceQuery.city` 用各自城市；`_compose()` 按 `CityStop.day_start/day_end`（或顺序）决定每天城市，节点 `city` 与该地点目录城市一致，不再按天轮换标签导致「广州景点标成佛山」。
 - **需求字段（修 B3）**：`_constraints()` 补齐 `member_availability`、`dietary_restrictions`、`interests`，连同原有 budget / pace / must_visit / avoid / walking_limit / 文字备注；`generate()` 与 `repair()` 都传这些字段，且 `repair()` 额外带 `feedback` / `decisions` / `previous_plan`。
 - **澄清闭环（修 C 反馈 3）**：`DecisionQuestion.options` 末尾带 `〔目录ID:xxx〕` 标记；发起人确认后，B 从 `context.decisions` 的 `content` 提取该 ID 并写入下一轮的 `selected_poi_id`。**若结论里没有可解析的 ID 标记，B 不再取第一个候选，而是保留原始词、不显式选择，让 A 返回 `ambiguous` 并继续返回 `DecisionQuestion` 要求明确选择**。这是 B 侧约定，未改 C 的 schema；D 提交结论时须把选中选项（含标记）带上。
 - **费用总额与明细（修 C 反馈 1/2）**：`estimated_cost_per_member` 不再沿用模型返回的总额，`_finalize()` 强制重算为**各节点 `estimated_cost` 之和**，改路线后自动更新。节点费用按来源区分：有 `poi_id` 且目录 `ticket_cny` 有值 → 目录核实票价（节点费用被覆盖为目录价）；`ticket_cny=None` → 未知、`estimated_cost` 落 0 且不计入总额；无 `poi_id` 的 `meal`/交通节点 → AI 估算。三种口径分别写入 warnings：`供数提示｜费用含 AI 估算：…非目录核实价格`、`待核实｜费用待核实：N 个节点门票价格未知、未计入总额，已核实票价合计 X CNY；不能据此判断整趟行程未超预算`。旧费用文案在 `repair` 时不继承，避免金额与明细不一致。
 - **待核实草案（方向 3①）**：所有「未核实」类 warning 统一前缀 `待核实｜`（`missing_field` / `offline_route_missing` / `transport_estimate` / 入口未核实 / 费用待核实）。C/D 可按此前缀筛选，在确认页强制展示并二次确认；B 不阻止草稿进入确认流程。
 - **数据问题分级**：`ambiguous` → 返回 `DecisionQuestion` 等发起人选择；`place_closed` / `no_reliable_match` / `no_route` → B 先排除该地点重新取证一次，仍失败则抛 `PlannerError`（C 置 `failed`）；`network_error` / 配额 / 预算类 → 直接 `PlannerError`；其余缺失项 → 待核实草案继续生成。
 - **legs 二次供数**：第一次 `revision=1` 只带 places，第二次 `revision=2` 带相同 places 与相邻有向路段（≤30 条 `transit`），A 按 `request_hash` 分别存证据包。
-- `poi_id` 只取 A 目录 ID，`_finalize()` 拒绝非目录 ID，并把标题与**城市**规范化为目录真名/城市（模型把广州景点写成佛山会被强制改回目录城市，修 C 反馈 4）；`repair()` 也通过 `catalog.get_poi()` 取真实票价/城市。费用统一人均 CNY；B 不写库、不改 Trip 状态、不发布版本。
+- `poi_id` 只取 A 目录 ID，`_finalize()` 拒绝非目录 ID，并把标题与**城市**规范化为目录真名/城市（模型把广州景点写成佛山会被强制改回目录城市，修 C 反馈 4）；`repair()` 复用 generate 的供数路径（`_build_request` + `_prepare`）取归一化票价/城市，过期/未知票价不会被原始目录读回（修 C 反馈 2）。费用统一人均 CNY；B 不写库、不改 Trip 状态、不发布版本。
 
 ## 7. 异常与边界
 
@@ -111,8 +111,8 @@ B 不重试模型调用、不自行记录状态；最多两次内部修复由 C 
 
 | 检查 | 结果 |
 |---|---|
-| `pytest backend/tests -q` | **139 passed, 1 warning**（原 109 + B 23 + 端点 7） |
-| `pytest backend/tests/test_b_provider.py -q` | 23 passed（含多城市、费用待核实、确认闭环、硬阻塞、服务错误、三态切换；新增模型错误城市被纠正、总额=节点之和、估算与核实区分、歧义无标记不取第一个） |
+| `pytest backend/tests -q` | **141 passed, 1 warning**（原 109 + B 25 + 端点 7） |
+| `pytest backend/tests/test_b_provider.py -q` | 25 passed（含多城市、费用待核实、确认闭环、硬阻塞、服务错误、三态切换；新增多城市配额、repair 过期票价不复活） |
 | `pytest backend/tests/test_b_review_api.py -q` | 7 passed |
 | 三态装配 | `mock→mock-template`、`b→b-deepseek`、空→`None` |
 | 离线 smoke | `ok: true`，Validator 0 error；warnings 含 `待核实｜费用待核实：…未计入总额，已核实票价合计 X CNY` |

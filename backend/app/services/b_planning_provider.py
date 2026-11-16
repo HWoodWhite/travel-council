@@ -335,15 +335,23 @@ class BPlanningProvider:
                     # candidates and B asks the organizer to choose explicitly.
                     add(city, term)
 
-        # 2) Fill remaining slots with unambiguous catalog places.
+        # 2) Give every city at least `quota` places so a later city is not
+        #    crowded out by the first one (C feedback #1).
+        quota = max(1, 10 // len(cities))
+        counts = {city: 0 for city in cities}
+        for place in places:
+            counts[place.city] = counts.get(place.city, 0) + 1
         for city in cities:
             for poi in self.catalog.list_pois(city, limit=20):
                 if len(places) >= 10:
+                    break
+                if counts[city] >= quota:
                     break
                 if poi.id in excluded or poi.id in used_ids:
                     continue
                 used_ids.add(poi.id)
                 add(city, poi.name, categories=[poi.category], selected_poi_id=poi.id)
+                counts[city] += 1
 
         if not places:
             raise PlannerError("目录中找不到这些城市的可用地点")
@@ -568,17 +576,27 @@ class BPlanningProvider:
 
     def repair(self, context: PlanningInput, plan: Plan, issues):
         problem = [item.model_dump() if hasattr(item, "model_dump") else dict(item) for item in issues]
-        pois = []
-        for day in plan.days:
-            for node in day.nodes:
-                if not node.poi_id:
-                    continue
-                real = self.catalog.get_poi(node.poi_id)
-                if real is None:
-                    continue
-                pois.append({"id": node.poi_id, "name": real.name, "city": real.city,
-                             "category": real.category, "ticket_cny": real.ticket_cny,
-                             "suggested_minutes": None})
+        # Reuse the same supply path as generate so expired/unknown prices stay
+        # normalized instead of being re-read from the raw catalog (C feedback #2).
+        pois: list[dict] = []
+        try:
+            request = self._build_request(context)
+            bundle = self._prepare(context, request)
+            pois = [{"id": p.id, "name": p.name, "city": p.city,
+                     "category": p.category, "ticket_cny": getattr(p, "ticket_cny", None),
+                     "suggested_minutes": None}
+                    for place in bundle.places if place.selected is not None
+                    for p in [place.selected]]
+        except PlannerError:
+            pois = []
+        if not pois:
+            # Fallback: reuse plan nodes. A zero/absent price stays unknown;
+            # never re-read the raw catalog price into the planning view.
+            pois = [{"id": node.poi_id, "name": node.title, "city": node.city,
+                     "category": "attraction",
+                     "ticket_cny": node.estimated_cost if node.estimated_cost > 0 else None,
+                     "suggested_minutes": None}
+                    for day in plan.days for node in day.nodes if node.poi_id]
         spec = {
             "trip": self._trip_brief(context),
             "target_version": context.target_version,
