@@ -115,8 +115,10 @@ def test_full_v1_v2_v3_confirm_and_manual_flow():
     assert client.post(base + "/revise", headers=owner_h, json={"request_id": str(uuid4()), "expected_version": 3}).status_code == 409
     assert client.post(base + "/confirm", headers=owner_h, json={"plan_id": plan["id"]}).status_code == 409
     assert client.post(base + "/confirm", headers=owner_h, json={"plan_id": plan["id"], "direct_lock": True}).status_code == 409
+    preview = client.get(base + "/confirmation-preview", headers=owner_h).json()
     confirmed = client.post(base + "/confirm", headers=owner_h, json={
         "plan_id": plan["id"], "direct_lock": True, "acknowledged": True,
+        "acknowledged_warnings": True, "warnings_token": preview["warnings_token"],
     })
     assert confirmed.status_code == 200
     assert confirmed.json()["unanimous"] is False
@@ -314,3 +316,127 @@ def test_documented_mock_template_smoke(monkeypatch):
     assert run["status"] == "completed", run
     assert run["provider"] == "mock-template"
     assert "Mock" in plan_for(trip, headers)["warnings"][0]
+
+
+def test_confirmation_warning_preview_cancel_and_acknowledge():
+    trip, [(headers, user)] = room()
+    assert start(trip, headers)["status"] == "completed"
+    base = f"/api/trips/{trip['id']}"
+    plan = plan_for(trip, headers)
+    assert feedback(trip, headers, plan).status_code == 200
+    preview = client.get(base + "/confirmation-preview", headers=headers).json()
+    assert preview["requires_warning_acknowledgement"] is True
+    assert preview["warnings"]
+    # Reading the popup and cancelling it must not confirm or alter the plan.
+    assert client.get(base, headers=headers).json()["status"] == "reviewing"
+    assert client.get(base + "/plans/versions", headers=headers).json()["confirmation"] is None
+    body = {"plan_id": plan["id"]}
+    rejected = client.post(base + "/confirm", headers=headers, json=body)
+    assert rejected.status_code == 409
+    assert rejected.json()["detail"]["code"] == "warning_acknowledgement_required"
+    assert rejected.json()["detail"]["warnings"] == preview["warnings"]
+    assert client.get(base, headers=headers).json()["status"] == "reviewing"
+    body.update(acknowledged_warnings=True, warnings_token=preview["warnings_token"])
+    confirmed = client.post(base + "/confirm", headers=headers, json=body)
+    assert confirmed.status_code == 200
+    assert confirmed.json()["acknowledged_warnings"] is True
+    assert confirmed.json()["warnings"] == preview["warnings"]
+    assert plan_for(trip, headers)["warnings"] == plan["warnings"]
+    # A retry returns the original record, without changing the acknowledgement time.
+    assert client.post(base + "/confirm", headers=headers, json=body).json() == confirmed.json()
+
+
+def test_warning_acknowledgement_cannot_bypass_other_confirmation_rules():
+    trip, people = room(2)
+    (headers, user), (member_headers, member) = people
+    outsider, _ = login()
+    assert start(trip, headers)["status"] == "completed"
+    base = f"/api/trips/{trip['id']}"
+    plan = plan_for(trip, headers)
+    preview = client.get(base + "/confirmation-preview", headers=headers).json()
+    assert client.get(base + "/confirmation-preview").status_code == 401
+    for denied in (member_headers, outsider):
+        assert client.get(base + "/confirmation-preview", headers=denied).status_code == 403
+    body = {"plan_id": plan["id"], "acknowledged_warnings": True,
+            "warnings_token": preview["warnings_token"]}
+    assert client.post(base + "/confirm", headers=member_headers, json=body).status_code == 403
+    assert client.post(base + "/confirm", headers=headers, json=body).json()["detail"]["code"] == "not_unanimous"
+    body["direct_lock"] = True
+    assert client.post(base + "/confirm", headers=headers, json=body).json()["detail"]["code"] == "acknowledgement_required"
+    body.update(acknowledged=True, acknowledged_warnings=False)
+    assert client.post(base + "/confirm", headers=headers, json=body).json()["detail"]["code"] == "warning_acknowledgement_required"
+
+
+@pytest.mark.parametrize("change", ["warnings", "revision"])
+def test_outdated_warning_popup_requires_reading_again(change):
+    trip, [(headers, user)] = room()
+    assert start(trip, headers)["status"] == "completed"
+    base = f"/api/trips/{trip['id']}"
+    plan = plan_for(trip, headers)
+    feedback(trip, headers, plan)
+    preview = client.get(base + "/confirmation-preview", headers=headers).json()
+    with business_service.store.transaction(trip["id"]) as (_, state):
+        if change == "warnings":
+            state.plans[-1].warnings.append("待核实｜交通耗时未知")
+        else:
+            state.manual_revision += 1
+    response = client.post(base + "/confirm", headers=headers, json={
+        "plan_id": plan["id"], "acknowledged_warnings": True,
+        "warnings_token": preview["warnings_token"], "expected_manual_revision": 0})
+    assert response.status_code == 409
+    assert client.get(base, headers=headers).json()["status"] == "reviewing"
+
+
+def test_no_warnings_keeps_existing_confirmation_request_compatible():
+    trip, [(headers, user)] = room()
+    assert start(trip, headers)["status"] == "completed"
+    base = f"/api/trips/{trip['id']}"
+    with business_service.store.transaction(trip["id"]) as (_, state):
+        state.plans[-1].warnings = []
+    plan = plan_for(trip, headers)
+    feedback(trip, headers, plan)
+    preview = client.get(base + "/confirmation-preview", headers=headers).json()
+    assert preview["requires_warning_acknowledgement"] is False
+    response = client.post(base + "/confirm", headers=headers, json={"plan_id": plan["id"]})
+    assert response.status_code == 200
+    assert response.json()["warnings"] == []
+    assert response.json()["acknowledged_warnings"] is False
+
+
+def test_old_confirmation_records_load_without_invented_acknowledgement():
+    from app.schemas.business import ConfirmationRecord
+    record = ConfirmationRecord.model_validate({
+        "plan_id": "old-v1", "user_id": "owner", "direct_lock": False, "unanimous": True})
+    assert record.acknowledged_warnings is False
+    assert record.warnings == []
+    assert record.warnings_token is None
+
+
+def test_cost_status_visible_on_plan_preview_and_after_confirmation(monkeypatch, provider):
+    original = provider.generate
+    def with_unknown_cost(context):
+        plan = original(context)
+        plan.warnings = ["待核实｜部分门票费用未知"]
+        return plan
+    monkeypatch.setattr(provider, "generate", with_unknown_cost)
+    trip, [(headers, user)] = room()
+    run = start(trip, headers)
+    assert run["status"] == "completed"
+    assert any(i["code"] == "cost_unverified" for i in run["validation_issues"])
+    base = f"/api/trips/{trip['id']}"
+    plan = plan_for(trip, headers)
+    assert plan["cost_status"] == "unverified"
+    assert plan["budget_status"] == "undetermined"
+    assert plan["estimated_cost_per_member"] == 100
+    feedback(trip, headers, plan)
+    preview = client.get(base + "/confirmation-preview", headers=headers).json()
+    assert preview["cost_status"] == plan["cost_status"]
+    assert preview["cost_warnings"] == plan["cost_warnings"]
+    response = client.post(base + "/confirm", headers=headers, json={
+        "plan_id": plan["id"], "acknowledged_warnings": True, "warnings_token": preview["warnings_token"]})
+    assert response.status_code == 200
+    after = plan_for(trip, headers)
+    assert after["cost_status"] == "unverified"
+    assert after["budget_status"] == "undetermined"
+    historical = client.get(base + "/plans/versions/1", headers=headers).json()["plan"]
+    assert historical["cost_warnings"] == plan["cost_warnings"]

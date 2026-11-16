@@ -1,6 +1,16 @@
 from typing import List, Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, computed_field
+
+
+def unverified_cost_warnings(warnings: List[str]) -> List[str]:
+    """Compatibility with existing B/C warning strings, not price verification."""
+    money_words = ("费用", "票价", "门票", "价格", "金额")
+    unknown_words = ("待核实", "未核实", "未知", "未验证", "不完整", "未提供", "缺少", "缺失")
+    return list(dict.fromkeys(w.strip() for w in warnings if w.strip() and (
+        "cost_unverified" in w.lower() or
+        (any(word in w for word in money_words) and any(word in w for word in unknown_words))
+    )))
 
 
 class InspirationLink(BaseModel):
@@ -41,6 +51,22 @@ class Plan(BaseModel):
     summary: str
     warnings: List[str] = Field(default_factory=list)
     days: List[PlanDay]
+
+    @computed_field
+    @property
+    def cost_warnings(self) -> List[str]:
+        return unverified_cost_warnings(self.warnings)
+
+    @computed_field
+    @property
+    def cost_status(self) -> Literal["unverified", "not_assessed"]:
+        return "unverified" if self.cost_warnings else "not_assessed"
+
+    @computed_field
+    @property
+    def budget_status(self) -> Literal["undetermined", "not_assessed"]:
+        # Absence of a warning is not evidence that the full budget is verified.
+        return "undetermined" if self.cost_warnings else "not_assessed"
 
 
 class PlanResponse(BaseModel):

@@ -33,6 +33,46 @@ def test_valid_full_context(sample):
     assert codes(sample) == set()
 
 
+@pytest.mark.parametrize("warning", ["待核实｜费用待核实：2 个节点无价格依据",
+                                     "门票价格未知", "缺少可靠的交通费用", "cost_unverified"])
+def test_unverified_costs_never_become_a_verified_budget(sample, warning):
+    trip, plan, prefs, facts = sample
+    plan.warnings = [warning, warning, "营业时间尚未核实"]
+    before = plan.estimated_cost_per_member
+    data = plan.model_dump()
+    assert data["cost_status"] == "unverified"
+    assert data["budget_status"] == "undetermined"
+    assert data["cost_warnings"] == [warning]
+    issues = validate_plan(plan, trip, prefs, facts)
+    assert any(i.code == "cost_unverified" and i.severity == "warning" for i in issues)
+    assert plan.estimated_cost_per_member == before
+    # A warning cannot erase an existing budget error.
+    prefs[0].budget = 99
+    assert {"cost_unverified", "budget_exceeded"} <= codes(sample)
+
+
+def test_zero_or_missing_warning_does_not_prove_cost_completeness(sample):
+    plan = sample[1]
+    plan.estimated_cost_per_member = 0
+    plan.warnings = ["营业时间尚未核实", "门票免费"]
+    assert plan.cost_status == "not_assessed"
+    assert plan.budget_status == "not_assessed"
+    assert plan.cost_warnings == []
+
+
+def test_cost_status_is_recomputed_on_load_and_cannot_be_spoofed(sample):
+    plan = sample[1]
+    plan.warnings = ["部分费用待核实"]
+    raw = plan.model_dump()
+    raw.update(cost_status="verified", budget_status="within_budget", cost_warnings=[])
+    loaded = Plan.model_validate(raw)
+    assert loaded.cost_status == "unverified"
+    assert loaded.budget_status == "undetermined"
+    assert Plan.model_validate_json(loaded.model_dump_json()).cost_warnings == ["部分费用待核实"]
+    loaded.warnings = []
+    assert loaded.cost_status == "not_assessed"
+
+
 @pytest.mark.parametrize("time", ["oops", "24:00", "12:60", "9:00", "12:00:00"])
 def test_bad_time_returns_issue_not_exception(sample, time):
     sample[1].days[0].nodes[0].start_time = time

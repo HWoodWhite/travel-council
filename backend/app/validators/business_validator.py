@@ -32,6 +32,8 @@ def validate_plan(plan: Plan, trip=None, preferences=(), facts: ValidationFacts 
         issue("trip_days_mismatch", "行程天数与旅行日期不一致")
     if not math.isfinite(plan.estimated_cost_per_member) or plan.estimated_cost_per_member < 0:
         issue("invalid_total_cost", "人均预算必须是非负有限数值")
+    if plan.cost_status == "unverified":
+        issue("cost_unverified", "费用信息不完整，不能判断整趟行程未超预算", severity="warning")
 
     seen, names, identifiers = set(), set(), set()
     total_cost = 0.0

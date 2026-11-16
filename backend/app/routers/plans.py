@@ -4,7 +4,7 @@ from ..dependencies import get_current_user
 from ..schemas import PlanResponse, User
 from ..services import PlanNotFoundError, TripNotFoundError, trip_service, workflow_service
 from ..schemas.business import (
-    ConfirmationRecord, ConfirmPlan, ManualPlanUpdate, ManualUpdateResponse,
+    ConfirmationPreview, ConfirmationRecord, ConfirmPlan, ManualPlanUpdate, ManualUpdateResponse,
     RunRequest, RunView, VersionOverview,
 )
 from ..services.business_service import BusinessError, business_service
@@ -86,6 +86,11 @@ def list_versions(trip_id: str, user: User = Depends(get_current_user)):
 @router.get("/{trip_id}/plans/versions/{version}", response_model=PlanResponse)
 def get_version(trip_id: str, version: int, user: User = Depends(get_current_user)):
     return business_service.get_plan(trip_id, user, version)
+
+
+@router.get("/{trip_id}/confirmation-preview", response_model=ConfirmationPreview)
+def preview_confirmation(trip_id: str, user: User = Depends(get_current_user)):
+    return business_service.get_confirmation_preview(trip_id, user)
 
 
 @router.post("/{trip_id}/confirm", response_model=ConfirmationRecord)
