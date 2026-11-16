@@ -1,13 +1,19 @@
 """B: PlanningProvider implementation and A data integration.
 
-Confirmed boundaries (team decisions 2026-11-16):
+Confirmed boundaries (team decisions 2026-11-16, updated for C's feedback):
 - PLANNING_PROVIDER: mock -> C's original provider, b -> B planner, empty -> 503.
   B_PLANNER_BACKEND only applies inside mode b.
-- Costs: None means price unknown, 0 means confirmed free. B never concludes
-  "under budget" when catalog prices are missing; unverified items are marked
-  with UNVERIFIED_PREFIX for C/D's confirmation page and second confirmation.
+- Costs: None means price unknown, 0 means confirmed free. The top-level
+  estimated_cost_per_member is recomputed from node costs (never the model's
+  invented total). Catalog ticket prices are "verified", meal/transport costs
+  are "AI estimated", and missing prices stay unknown and are called out in
+  warnings; B never concludes "under budget" when prices are missing.
+- Node city is enforced from the catalog by poi_id, so the model cannot relabel
+  a Guangzhou place as Foshan.
 - Data issues: hard blockers are replaced or failed, ambiguous places return
   DecisionQuestion, missing facts produce a clearly marked draft.
+- Ambiguous must-visit places are never auto-picked: without an explicit catalog
+  ID in the confirmed decision, B keeps asking instead of taking the first hit.
 - B returns data only. C publishes versions, Trip status and business state.
 """
 from __future__ import annotations
@@ -61,7 +67,8 @@ SYSTEM_PROMPT = (
     "start_time(HH:mm)、end_time(HH:mm)、estimated_cost(number，人均 CNY)、description(str)。\n"
     "要求：天数与旅行一致；同日节点时间不重叠且结束晚于开始；"
     "人均总额不小于各节点费用之和；只包含给定城市，且节点城市必须与该地点在目录中的城市一致；"
-    "不要编造未提供的门票、营业时间或交通数据；票价未知时费用填 0，并在 summary 注明费用待核实。"
+    "不要编造未提供的门票、营业时间或交通数据；票价未知时 estimated_cost 填 0（服务端会按目录票价与各节点费用之和重算总额，并标注未知与估算费用）。"
+    "每个节点的 city 必须与该节点 poi_id 在目录中的城市一致；无 poi_id 的节点城市只能是行程城市之一。"
 )
 
 
@@ -268,45 +275,22 @@ class BPlanningProvider:
         return list(dict.fromkeys(found))
 
     @staticmethod
-    def _has_confirmation(context: PlanningInput) -> bool:
-        return any(getattr(decision, "status", None) == "confirmed"
-                   for decision in context.decisions or [])
+    def _resolve_candidate(candidates, decision_ids: list[str], decision_text: str):
+        """Return the one candidate the organizer explicitly confirmed, else None.
 
-    def _choose(self, city: str, keyword: str, decision_text: str,
-                decision_ids: list[str], excluded: set[str], confirmed: bool = False):
-        hits = [p for p in self.catalog.list_pois(city, keyword=keyword, limit=8)
-                if p.id not in excluded]
+        None means "still ambiguous": the caller keeps the raw term and leaves
+        selected_poi_id empty so A returns candidates and B asks again, instead
+        of silently taking hits[0].
+        """
         for poi_id in decision_ids:
-            chosen = next((p for p in hits if p.id == poi_id), None)
-            if chosen is not None:
-                return chosen
+            match = next((p for p in candidates if p.id == poi_id), None)
+            if match is not None:
+                return match
         if decision_text:
-            for poi in hits:
+            for poi in candidates:
                 if normalized_name(poi.name) in decision_text:
                     return poi
-        if confirmed and hits:
-            # A confirmed decision must never loop back to clarification.
-            return hits[0]
-        exact = [p for p in hits if p.name == keyword]
-        return (exact or hits)[0] if (exact or hits) else None
-
-    def _selected_id(self, city: str, poi, decision_text: str,
-                     decision_ids: list[str], excluded: set[str], confirmed: bool = False) -> str | None:
-        hits = [p for p in self.catalog.list_pois(city, keyword=poi.name, limit=8)
-                if p.id not in excluded]
-        for poi_id in decision_ids:
-            if any(p.id == poi_id for p in hits):
-                return poi_id
-        if decision_text:
-            for candidate in hits:
-                if normalized_name(candidate.name) in decision_text:
-                    return candidate.id
-        if confirmed and hits:
-            return hits[0].id
-        exact = [p for p in hits if p.name == poi.name]
-        # Offline catalog has no coordinates, so A cannot auto-resolve; an
-        # explicit selection is required when the name is unambiguous.
-        return poi.id if len(exact) == 1 else None
+        return None
 
     def _build_request(self, context: PlanningInput, excluded: set[str] | None = None) -> PlanningDataRequest:
         if not context.trip.cities:
@@ -315,38 +299,57 @@ class BPlanningProvider:
         cities = [normalize_city(city.city) for city in context.trip.cities]
         decision_text = self._decision_text(context)
         decision_ids = self._decision_ids(context)
-        confirmed = self._has_confirmation(context)
         must = list(dict.fromkeys(x for p in context.preferences for x in p.must_visit))
-        quota = max(1, 10 // len(cities))
-        chosen = []
+        places: list[PlaceQuery] = []
+        used_ids: set[str] = set()
+
+        def add(city: str, query: str, *, categories=None, selected_poi_id=None):
+            kwargs = {"key": f"p{len(places)}", "city": city, "query": query,
+                      "selected_poi_id": selected_poi_id, "required_fields": []}
+            if categories is not None:
+                kwargs["categories"] = categories
+            places.append(PlaceQuery(**kwargs))
+
+        # 1) Must-visit places: explicit selection, or leave ambiguous for A.
         for city in cities:
-            local = []
             for term in must[:10]:
-                poi = self._choose(city, term, decision_text, decision_ids, excluded, confirmed)
-                if poi is not None and poi.id not in {p.id for p in local}:
-                    local.append(poi)
-            for poi in self.catalog.list_pois(city, limit=20):
-                if len(local) >= quota:
+                if len(places) >= 10:
                     break
-                if poi.id not in excluded and poi.id not in {p.id for p in local}:
-                    local.append(poi)
-            chosen.extend((city, poi) for poi in local[:quota])
-        if not chosen:
+                candidates = [p for p in self.catalog.list_pois(city, keyword=term, limit=8)
+                              if p.id not in excluded and p.id not in used_ids]
+                if not candidates:
+                    continue
+                picked = self._resolve_candidate(candidates, decision_ids, decision_text)
+                if picked is not None:
+                    used_ids.add(picked.id)
+                    add(city, picked.name, categories=[picked.category],
+                        selected_poi_id=picked.id)
+                    continue
+                exact = [p for p in candidates if p.name == term]
+                if len(exact) == 1:
+                    used_ids.add(exact[0].id)
+                    add(city, exact[0].name, categories=[exact[0].category],
+                        selected_poi_id=exact[0].id)
+                else:
+                    # Ambiguous: keep the raw term and no selection so A returns
+                    # candidates and B asks the organizer to choose explicitly.
+                    add(city, term)
+
+        # 2) Fill remaining slots with unambiguous catalog places.
+        for city in cities:
+            for poi in self.catalog.list_pois(city, limit=20):
+                if len(places) >= 10:
+                    break
+                if poi.id in excluded or poi.id in used_ids:
+                    continue
+                used_ids.add(poi.id)
+                add(city, poi.name, categories=[poi.category], selected_poi_id=poi.id)
+
+        if not places:
             raise PlannerError("目录中找不到这些城市的可用地点")
-        places = []
-        for index, (city, poi) in enumerate(chosen[:10]):
-            places.append(PlaceQuery(
-                key=f"p{index}",
-                city=city,
-                query=poi.name,
-                categories=[poi.category],
-                selected_poi_id=self._selected_id(city, poi, decision_text, decision_ids,
-                                                  excluded, confirmed),
-                required_fields=[],
-            ))
         return PlanningDataRequest(
             visit_date=date.fromisoformat(context.trip.start_date),
-            places=places,
+            places=places[:10],
             allow_online=False,
             max_requests=12,
         )
@@ -456,34 +459,56 @@ class BPlanningProvider:
             raise PlannerError("模型输出缺少 days 数组")
         try:
             data["score"] = int(data.get("score") or 80)
-            data["estimated_cost_per_member"] = float(data.get("estimated_cost_per_member") or 0)
             for day in data["days"]:
                 day["day"] = int(day["day"])
                 for node in day["nodes"]:
                     node["estimated_cost"] = float(node.get("estimated_cost") or 0)
         except (TypeError, ValueError, KeyError, AttributeError) as error:
             raise PlannerError("模型输出字段类型不符合 Plan 结构") from error
-        unknown_ids = {pid for pid, meta in allowed.items() if meta.get("ticket_cny") is None}
-        unknown_nodes, known_total = 0, 0.0
+
+        verified_total = 0.0
+        estimated_items: list[tuple[str, float]] = []
+        unknown_poi = 0
         for day in data["days"]:
             for node in day["nodes"]:
                 poi_id = node.get("poi_id")
+                cost = float(node.get("estimated_cost") or 0)
                 if poi_id is None:
+                    # meal / intercity_transport etc. have no catalog price
+                    # source; their cost is an AI estimate, not a verified fact.
+                    if cost > 0 and node.get("type") != "rest":
+                        estimated_items.append((node.get("title") or "未命名项目", cost))
                     continue
                 if poi_id not in allowed:
                     raise PlannerError("模型返回了非 A 目录的地点 ID")
                 # C's Validator matches must_visit against the exact node title
-                # or the POI ID. Use the catalog name instead of a paraphrase.
+                # or the POI ID. Use the catalog name/city instead of a
+                # paraphrase, so the model cannot relabel a place's city.
                 node["title"] = allowed[poi_id]["name"]
-                if poi_id in unknown_ids:
-                    unknown_nodes += 1
+                node["city"] = allowed[poi_id]["city"]
+                ticket = allowed[poi_id].get("ticket_cny")
+                if ticket is None:
+                    node["estimated_cost"] = 0.0
+                    unknown_poi += 1
                 else:
-                    known_total += node["estimated_cost"]
-        warnings = list(data.get("warnings") or []) + list(extra_warnings)
-        if unknown_nodes:
+                    node["estimated_cost"] = float(ticket)
+                    verified_total += float(ticket)
+
+        total = round(sum(float(n.get("estimated_cost") or 0)
+                          for d in data["days"] for n in d["nodes"]), 2)
+        data["estimated_cost_per_member"] = total
+
+        warnings = [w for w in (list(data.get("warnings") or []) + list(extra_warnings))
+                    if not (w.startswith("供数提示｜费用含 AI 估算") or "费用待核实" in w)]
+        if estimated_items:
+            detail = "、".join(f"{name} {cost:.2f} 元" for name, cost in estimated_items[:5])
+            if len(estimated_items) > 5:
+                detail += f" 等共 {len(estimated_items)} 项"
+            warnings.append(f"供数提示｜费用含 AI 估算：{detail}，非目录核实价格")
+        if unknown_poi:
             warnings.append(
-                f"{UNVERIFIED_PREFIX}费用待核实：{unknown_nodes} 个节点无价格依据，"
-                f"已知费用合计 {round(known_total, 2)} CNY；不能据此判断整趟行程未超预算")
+                f"{UNVERIFIED_PREFIX}费用待核实：{unknown_poi} 个节点门票价格未知、未计入总额，"
+                f"已核实票价合计 {round(verified_total, 2)} CNY；不能据此判断整趟行程未超预算")
         data["warnings"] = list(dict.fromkeys(warnings))
         try:
             return Plan.model_validate(data)
@@ -536,16 +561,24 @@ class BPlanningProvider:
             raise PlannerError("供数不可用：二次取证后没有可核实的目录地点")
         spec = self._spec(context, bundle, pois)
         raw = self.planner.plan(spec)
-        allowed = {poi.id: {"name": poi.name, "ticket_cny": getattr(poi, "ticket_cny", None)}
+        allowed = {poi.id: {"name": poi.name, "city": poi.city,
+                            "ticket_cny": getattr(poi, "ticket_cny", None)}
                    for poi in pois}
         return self._finalize(context, raw, allowed, self._warnings(bundle))
 
     def repair(self, context: PlanningInput, plan: Plan, issues):
         problem = [item.model_dump() if hasattr(item, "model_dump") else dict(item) for item in issues]
-        pois = [{"id": node.poi_id, "name": node.title, "city": node.city,
-                 "category": "attraction", "ticket_cny": node.estimated_cost,
-                 "suggested_minutes": None}
-                for day in plan.days for node in day.nodes if node.poi_id]
+        pois = []
+        for day in plan.days:
+            for node in day.nodes:
+                if not node.poi_id:
+                    continue
+                real = self.catalog.get_poi(node.poi_id)
+                if real is None:
+                    continue
+                pois.append({"id": node.poi_id, "name": real.name, "city": real.city,
+                             "category": real.category, "ticket_cny": real.ticket_cny,
+                             "suggested_minutes": None})
         spec = {
             "trip": self._trip_brief(context),
             "target_version": context.target_version,
@@ -558,7 +591,8 @@ class BPlanningProvider:
             "previous_plan": plan.model_dump(mode="json"),
         }
         raw = self.planner.repair(spec, plan.model_dump(mode="json"), problem)
-        allowed = {p["id"]: {"name": p["name"], "ticket_cny": p["ticket_cny"]} for p in pois}
+        allowed = {p["id"]: {"name": p["name"], "city": p["city"], "ticket_cny": p["ticket_cny"]}
+                   for p in pois}
         return self._finalize(context, raw, allowed, list(plan.warnings))
 
     def interpret(self, question, content: str) -> str:

@@ -37,6 +37,9 @@ class FakeCatalog:
                  if (city is None or p.city == city) and (keyword is None or keyword in p.name)]
         return found[:limit]
 
+    def get_poi(self, poi_id):
+        return next((p for p in self.pois if p.id == poi_id), None)
+
 
 def issue(message, blocking=False, code="missing_field", place_key=None):
     return SimpleNamespace(code=code, message=message, blocking=blocking,
@@ -252,7 +255,7 @@ def test_confirmed_decision_maps_back_to_selected_poi():
     assert request.places and request.places[0].selected_poi_id == "amap:1"
 
 
-def test_confirmed_decision_never_loops_without_a_marker():
+def test_unresolved_decision_keeps_asking_instead_of_first_hit():
     ambiguous = [poi("mct:1", "省博"), poi("amap:1", "省博")]
     catalog = FakeCatalog(ambiguous)
     decision = DecisionRecord(id="d1", question="去哪一个？", options=["省博", "省博"],
@@ -261,7 +264,7 @@ def test_confirmed_decision_never_loops_without_a_marker():
                       catalog=catalog, pois=ambiguous)
     request = probe._build_request(context(preferences=[preference(must_visit=["省博"])],
                                            decisions=[decision]))
-    assert request.places[0].selected_poi_id in {"mct:1", "amap:1"}
+    assert request.places[0].selected_poi_id is None
 
 
 def test_hard_blocker_replaces_place_then_fails():
@@ -316,3 +319,58 @@ def test_resolve_provider_modes(monkeypatch):
     assert resolve_provider("unknown") is None
     assert resolve_provider("mock").name == "mock-template"
     assert resolve_provider("b").name == "b-deterministic"
+
+
+def test_model_wrong_city_is_corrected_by_poi_id():
+    class WrongCityPlanner:
+        name = "wrong-city"
+
+        def plan(self, spec):
+            raw = DeterministicPlanner().plan(spec)
+            for day in raw["days"]:
+                for node in day["nodes"]:
+                    if node.get("poi_id"):
+                        node["city"] = "佛山"
+            return raw
+
+    result = _provider(None, bind_run=False, planner=WrongCityPlanner()).generate(context())
+    by_id = {p.id: p.city for p in POIS}
+    for day in result.days:
+        for node in day.nodes:
+            if node.poi_id:
+                assert node.city == by_id[node.poi_id]
+
+
+def test_total_cost_equals_sum_of_node_costs():
+    class TotalPlanner:
+        name = "total"
+
+        def plan(self, spec):
+            raw = DeterministicPlanner().plan(spec)
+            raw["estimated_cost_per_member"] = 9999.0
+            return raw
+
+    result = _provider(None, bind_run=False, planner=TotalPlanner()).generate(context())
+    node_sum = round(sum(n.estimated_cost for d in result.days for n in d.nodes), 2)
+    assert result.estimated_cost_per_member == node_sum
+    assert result.estimated_cost_per_member != 9999.0
+
+
+def test_estimated_and_verified_costs_are_distinguished():
+    class MealPlanner:
+        name = "meal"
+
+        def plan(self, spec):
+            raw = DeterministicPlanner().plan(spec)
+            raw["days"][0]["nodes"].append({
+                "id": "n0-meal", "poi_id": None, "type": "meal", "city": "广州",
+                "title": "午餐", "start_time": "12:00", "end_time": "13:00",
+                "estimated_cost": 80, "description": "AI 估算",
+            })
+            return raw
+
+    result = _provider(None, bind_run=False, planner=MealPlanner()).generate(context())
+    text = " ".join(result.warnings)
+    assert "AI 估算" in text and "午餐" in text
+    node_sum = round(sum(n.estimated_cost for d in result.days for n in d.nodes), 2)
+    assert result.estimated_cost_per_member == node_sum

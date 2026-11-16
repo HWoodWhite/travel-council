@@ -2,11 +2,11 @@
 
 | 项目 | 内容 |
 |---|---|
-| 交付日期 | 2026-11-16（第三批：按 C 的 A+B+C 联调反馈调整） |
-| 集成基线 | `feat/b-ai-planning`，基于 `feat/a-data-storage` @ `bee981e`（含 C `8f1e804` 与 A 全部实现） |
-| 本轮确认方向 | 方向 1A 统一 `PLANNING_PROVIDER` 三态；方向 2A 不改费用字段契约、用 warnings 表达「待核实」；方向 3① 待核实草案可进最终确认但须展示并二次确认；方向 4 一并修多城市、需求字段、澄清闭环、费用语义；方向 5（tzdata）暂不处理 |
-| 新增依赖 | 无（`httpx`、`python-dotenv` 已在 `backend/requirements.txt`） |
-| 验证状态 | 后端 136 passed；离线与真实在线 smoke 均 `ok: true`；三态装配与多城市/费用/闭环用例通过；前端类型检查通过 |
+| 交付日期 | 2026-11-16（第四批：按 C 的 4 条联调反馈 + C 第 8/9 节更新修改） |
+| 集成基线 | `feat/b-ai-planning`，基于 `feat/a-data-storage` @ `bee981e`；A 已更新到 `309a376`、C 已更新到 `26bb10b`、D 已更新到 `00bd0bf`，本批未合并（集成顺序由负责人安排） |
+| 本轮修复 | ① 费用总额 = 节点之和（不沿用模型编造的总额），区分「目录核实票价 / AI 估算 / 未知未计入」；② 按 poi_id 强制节点城市为目录城市；③ 选项歧义无明确 ID 时不取第一个、继续澄清；④ repair 改用 catalog 真实票价与城市 |
+| 新增依赖 | 无 |
+| 验证状态 | 后端 139 passed；离线与真实在线 smoke 均 `ok: true` 且费用口径一致；前端类型检查通过 |
 
 ## 1. 改动文件
 
@@ -70,12 +70,12 @@ app.include_router(b_review_router)
 
 - **多城市（修 B2）**：`_build_request()` 遍历 `trip.cities` 分别取目录 POI，`PlaceQuery.city` 用各自城市；`_compose()` 按 `CityStop.day_start/day_end`（或顺序）决定每天城市，节点 `city` 与该地点目录城市一致，不再按天轮换标签导致「广州景点标成佛山」。
 - **需求字段（修 B3）**：`_constraints()` 补齐 `member_availability`、`dietary_restrictions`、`interests`，连同原有 budget / pace / must_visit / avoid / walking_limit / 文字备注；`generate()` 与 `repair()` 都传这些字段，且 `repair()` 额外带 `feedback` / `decisions` / `previous_plan`。
-- **澄清闭环（修 B4）**：`DecisionQuestion.options` 末尾带 `〔目录ID:xxx〕` 标记；发起人确认后，B 从 `context.decisions` 的 `content` 提取该 ID 并写入下一轮的 `selected_poi_id`，不会重复返回同一个澄清问题。若结论里没有标记，按首个候选继续，避免卡死。**这是 B 侧约定，未改 C 的 schema；请 C/D 在提交群聊结论时把选中选项的文字带上**。
-- **费用语义（方向 2A）**：`null`=价格未知、`0`=已确认免费。因 `TimelineNode.estimated_cost` 仍是 `float`，未知只能落 0，但 B 会在 warnings 写 `待核实｜费用待核实：N 个节点无价格依据，已知费用合计 X CNY；不能据此判断整趟行程未超预算`，并在 summary 同样标注；B **不**给出「未超预算」的肯定结论。C 的 Validator 结论口径由其自行调整（本次未改 validators）。
+- **澄清闭环（修 C 反馈 3）**：`DecisionQuestion.options` 末尾带 `〔目录ID:xxx〕` 标记；发起人确认后，B 从 `context.decisions` 的 `content` 提取该 ID 并写入下一轮的 `selected_poi_id`。**若结论里没有可解析的 ID 标记，B 不再取第一个候选，而是保留原始词、不显式选择，让 A 返回 `ambiguous` 并继续返回 `DecisionQuestion` 要求明确选择**。这是 B 侧约定，未改 C 的 schema；D 提交结论时须把选中选项（含标记）带上。
+- **费用总额与明细（修 C 反馈 1/2）**：`estimated_cost_per_member` 不再沿用模型返回的总额，`_finalize()` 强制重算为**各节点 `estimated_cost` 之和**，改路线后自动更新。节点费用按来源区分：有 `poi_id` 且目录 `ticket_cny` 有值 → 目录核实票价（节点费用被覆盖为目录价）；`ticket_cny=None` → 未知、`estimated_cost` 落 0 且不计入总额；无 `poi_id` 的 `meal`/交通节点 → AI 估算。三种口径分别写入 warnings：`供数提示｜费用含 AI 估算：…非目录核实价格`、`待核实｜费用待核实：N 个节点门票价格未知、未计入总额，已核实票价合计 X CNY；不能据此判断整趟行程未超预算`。旧费用文案在 `repair` 时不继承，避免金额与明细不一致。
 - **待核实草案（方向 3①）**：所有「未核实」类 warning 统一前缀 `待核实｜`（`missing_field` / `offline_route_missing` / `transport_estimate` / 入口未核实 / 费用待核实）。C/D 可按此前缀筛选，在确认页强制展示并二次确认；B 不阻止草稿进入确认流程。
 - **数据问题分级**：`ambiguous` → 返回 `DecisionQuestion` 等发起人选择；`place_closed` / `no_reliable_match` / `no_route` → B 先排除该地点重新取证一次，仍失败则抛 `PlannerError`（C 置 `failed`）；`network_error` / 配额 / 预算类 → 直接 `PlannerError`；其余缺失项 → 待核实草案继续生成。
 - **legs 二次供数**：第一次 `revision=1` 只带 places，第二次 `revision=2` 带相同 places 与相邻有向路段（≤30 条 `transit`），A 按 `request_hash` 分别存证据包。
-- `poi_id` 只取 A 目录 ID，`_finalize()` 拒绝非目录 ID 并把标题规范化为目录真名；费用统一人均 CNY；B 不写库、不改 Trip 状态、不发布版本。
+- `poi_id` 只取 A 目录 ID，`_finalize()` 拒绝非目录 ID，并把标题与**城市**规范化为目录真名/城市（模型把广州景点写成佛山会被强制改回目录城市，修 C 反馈 4）；`repair()` 也通过 `catalog.get_poi()` 取真实票价/城市。费用统一人均 CNY；B 不写库、不改 Trip 状态、不发布版本。
 
 ## 7. 异常与边界
 
@@ -111,30 +111,30 @@ B 不重试模型调用、不自行记录状态；最多两次内部修复由 C 
 
 | 检查 | 结果 |
 |---|---|
-| `pytest backend/tests -q` | **136 passed, 1 warning**（原 109 + B 20 + 端点 7） |
-| `pytest backend/tests/test_b_provider.py -q` | 20 passed（含多城市、费用待核实、确认闭环、硬阻塞、服务错误、三态切换） |
+| `pytest backend/tests -q` | **139 passed, 1 warning**（原 109 + B 23 + 端点 7） |
+| `pytest backend/tests/test_b_provider.py -q` | 23 passed（含多城市、费用待核实、确认闭环、硬阻塞、服务错误、三态切换；新增模型错误城市被纠正、总额=节点之和、估算与核实区分、歧义无标记不取第一个） |
 | `pytest backend/tests/test_b_review_api.py -q` | 7 passed |
 | 三态装配 | `mock→mock-template`、`b→b-deepseek`、空→`None` |
-| 离线 smoke | `ok: true`，Validator 0 error；warnings 含 `待核实｜费用待核实：…不能据此判断整趟行程未超预算` |
-| 在线 smoke | `ok: true`，真实 DeepSeek 返回完整 Plan，Validator 0 error |
+| 离线 smoke | `ok: true`，Validator 0 error；warnings 含 `待核实｜费用待核实：…未计入总额，已核实票价合计 X CNY` |
+| 在线 smoke | `ok: true`，真实 DeepSeek 返回完整 Plan，Validator 0 error；`estimated_cost_per_member` 与节点费用之和、估算明细一致 |
 | 前端 `npm run type-check` | 通过 |
 | Key 安全 | 仅 `backend/.env`；tracked 文件 `git grep` 无命中 |
 | `check_a.py` / `check_planning_data.py`（上一批） | `ok: true` / 4 项通过 |
 
 ## 11. 已知限制与未解决问题
 
-1. **确认页展示与二次确认不在 B 范围**：B 只提供 `待核实｜` 前缀 warnings；需 C 改最终确认逻辑、D 改确认页（C 已表示会在规则确定后配合）。
-2. **C 的 Validator 结论口径未改**：`budget_exceeded` 仍按现有逻辑判断；「存在待核实费用时不做未超预算肯定结论」需 C 调整。
-3. **选项→ID 依赖文字标记**：`DecisionQuestion.options` 里的 `〔目录ID:xxx〕` 是 B 侧约定，需 C/D 保持选项文字完整回传；若前端剥离标记，B 会退化为按首个候选继续。
+1. **确认前提示由 C 实现（本批未合入 B 基线）**：C 在 `26bb10b` 新增 `GET /api/trips/{trip_id}/confirmation-preview` 与确认参数 `acknowledged_warnings` / `warnings_token`；B 只需继续把提示写进 `Plan.warnings`（`待核实｜` 前缀兼容，C 第 8 节确认），无需新增必填字段。D 需接确认弹窗。
+2. **C 的费用状态已就绪（本批未合入 B 基线）**：C 新增只读字段 `cost_status`/`budget_status`/`cost_warnings`（由 `Plan.warnings` 文字识别）与 Validator 的 `cost_unverified` warning；B 用 `待核实｜费用待核实：…` 文案即可被识别。该改动在 C 分支，集成时合并。
+3. **选项→ID 依赖文字标记**：`DecisionQuestion.options` 里的 `〔目录ID:xxx〕` 是 B 侧约定，需 C/D 提交结论时把选中选项（含标记）带上。若剥离标记，B 不再取第一个，而是继续澄清，直到获得明确 ID。
 4. 文本解读不撤销硬约束；`facts_provider` 仍只读目录、不消费 `PlanningDataBundle`；执行器沿用 BackgroundTasks（单进程、180 秒、重启标失败、重试需新 `request_id`）。
 5. 离线目录无坐标、多数无票价/营业，且无有效路线缓存，二次供数必然产生 `offline_route_missing`（作为 `待核实｜` warning 透出）；真实 POI/交通需按 `A_MAP_SETUP.md` 配高德 Key。
-6. **方向 5 暂未处理**：`requirements.txt` 未补 `tzdata`，C 的 Windows 环境仍需自行 `pip install tzdata`（A 的环境初始化说明也未更新）。
-7. `miniapp/src/manifest.json`（AppID）仍是未提交改动，未包含在任何 B 提交中。
+6. **tzdata**：A 已在 `feat/a-data-storage@23c70be` 补进 `requirements.txt` 并更新环境说明；B 分支未合并，本分支 `requirements.txt` 仍无。集成后统一安装并重启。
+7. 本批 4 个文件（`b_planning_provider.py`、`test_b_provider.py`、`B_DELIVERY.md`）改动尚未提交；`miniapp/src/manifest.json`（AppID）已在上一个提交 `1b797f8` 入库。
 
 ## 12. 需要你 / C / D 验证的点
 
-1. C 按 `PLANNING_PROVIDER=b` + `B_PLANNER_BACKEND=deterministic` 跑 A+B+C 多人联调，再切 `deepseek` 测真实规划；`PLANNING_PROVIDER=mock` 单独回归 C 业务流程。
-2. C 确认第 6 节的分级、费用 warning 口径与选项标记约定；确认后调整 Validator 与最终确认逻辑。
-3. D 确认确认页能按 `待核实｜` 前缀展示待核实项并提供二次确认，且提交群聊结论时保留选项文字。
-4. 确认「待核实草案进入最终确认」在课程演示中的具体交互（谁看到提示、二次确认如何记录）。
-5. Windows 联调前由 A 或 C 决定 `tzdata` 的处理（方向 5 暂缓）。
+1. **集成顺序**：本批改动基于旧基线（`bee981e`），A/C/D 都已前移（`309a376` / `26bb10b` / `00bd0bf`）。需负责人把 A/C/D 与本分支合并后在最新集成版本上联调；`main.py` 的 B 装配与 `business_service.py` 的 C 改动（confirm 预览、费用状态）会在合并时冲突，需手工解决。
+2. C 用 `b+deterministic` 复测「费用总额=明细之和」「城市归属」「选项不取第一个」，再切 `deepseek` 验证。
+3. D 提交群聊结论时把选中选项（含 `〔目录ID:xxx〕`）带上；接 `confirmation-preview` 弹窗与 `cost_status`/`cost_warnings` 展示。
+4. `tzdata`：集成后统一 `pip install -r requirements.txt` 并重启；Windows 原机仍需复测时区。
+5. 本批 4 个改动尚未提交，是否提交由你决定。
