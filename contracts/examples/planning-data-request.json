@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "revision": 1,
+  "visit_date": "2026-11-16",
+  "places": [
+    {
+      "key": "palace",
+      "city": "北京",
+      "query": "故宫博物院",
+      "categories": ["museum"],
+      "required_fields": ["coordinates", "opening", "ticket"]
+    },
+    {
+      "key": "square",
+      "city": "北京",
+      "query": "天安门广场",
+      "required_fields": ["coordinates"]
+    }
+  ],
+  "legs": [{"from_key": "square", "to_key": "palace", "mode": "transit", "departure_time": "09:00"}],
+  "allow_online": false,
+  "max_requests": 12
+}

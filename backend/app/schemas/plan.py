@@ -12,12 +12,13 @@ class InspirationLink(BaseModel):
 
 class TimelineNode(BaseModel):
     id: str
+    poi_id: Optional[str] = None
     type: Literal["poi", "intercity_transport", "meal", "rest"]
     city: str
     title: str
     start_time: str
     end_time: str
-    estimated_cost: float = 0
+    estimated_cost: float = Field(default=0, allow_inf_nan=False)
     description: str
     inspirations: List[InspirationLink] = Field(default_factory=list)
 
@@ -35,7 +36,7 @@ class Plan(BaseModel):
     version: int
     name: str
     score: int
-    estimated_cost_per_member: float
+    estimated_cost_per_member: float = Field(allow_inf_nan=False)
     pace: Literal["relaxed", "balanced", "packed"]
     summary: str
     warnings: List[str] = Field(default_factory=list)
@@ -46,6 +47,7 @@ class PlanResponse(BaseModel):
     trip_id: str
     version: int
     plan: Plan
+    manual_revision: int = 0
 
 
 # 旧分支可能仍在导入该名称，暂时保留；新接口统一使用 PlanResponse。

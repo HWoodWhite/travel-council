@@ -1,6 +1,43 @@
 # 智游plan 数据字典（按当前代码核对）
 
-> 核对基线：2026-11-11。第一部分是当前 API/Pydantic 契约，第二部分是 SQLite 实际表结构。原型中的未来字段只有进入代码后才能列为正式契约。
+## A 增量：目录、升级与快照
+
+沿用原有用户、旅行和 C 的业务 JSON。新增结构由 `backend/app/repositories/migrations.py` 管理：
+
+| 表/字段 | 用途和约束 |
+|---|---|
+| `schema_migrations(version, applied_at)` | 已完成扩展升级版本，version主键；一次事务应用全部待升级项 |
+| `catalog_pois(id, city, payload, updated_at)` | 稳定地点ID主键，完整Poi JSON；按city/id索引查询 |
+| `catalog_routes(from_poi_id, to_poi_id, mode, payload, updated_at)` | 起点/终点/方式复合主键；导入时在同一事务检查端点存在 |
+| `trip_business_state.revision` | 新增非空整数，默认0；存储修订号，与AI版本/人工修订号分开 |
+| `planning_input_snapshots(trip_id, run_id, request_id, payload)` | `(trip_id,run_id)`主键及`(trip_id,request_id)`唯一约束；不可变输入快照，仅服务端读取 |
+| `catalog_pois.province/category` | 升级3新增检索列与索引，旧记录回填；官方未知城市在JSON中为null，索引列用空串表示未知 |
+
+升级5新增：
+
+| 表 | 字段及约束 |
+|---|---|
+| poi_aliases | alias_id主键、canonical_id、checked_at、review_note、source_url；显式复核且禁止循环 |
+| acquisition_cache | cache_key主键、payload、expires_at(epoch秒) |
+| map_usage | id主键、family、endpoint、reserved_at(epoch秒)、outcome；尝试账本，不含Key |
+| map_rate_slot | scope主键、reserved_at；同库全局间隔预约 |
+| planning_data_bundles | id主键、trip_id、run_id、request_hash、payload、created_at；trip/run/hash唯一，不可变 |
+
+Poi新增details_observed_at、aliases、parent_poi_id、entrance_location/exit_location、ticket_checked_on/walking_checked_on、date_reviews。普通搜索不会给详情原文或价格续期。date_reviews以ISO日期为键，每项含windows、last_entry、evidence。Route新增alternatives（最多5个）、实际使用的起终点坐标及入口使用标记；方案包含总步行、最长连续步行和segments。分段耗时单位为秒，摘要为分钟，未知不填0。
+
+统一供数模型在schemas/planning_data.py，版本1；返回ready/needs_clarification/needs_data/unavailable，包含逐地点、逐路段、字段质量及issues。当前JSON Schema用`scripts/prepare_data.py schema`生成，详见[A正式交付](A_DELIVERY.md)。PlanningInput新增可选run_id以绑定规划任务；默认业务校验仍读目录，不自动消费该包。
+
+升级4将旧目录的省级地区标签统一为简称，例如“广东省→广东”“北京市→北京”，同步JSON与索引列，保持地点ID及来源不变。新数据及省份查询参数使用同一规范，避免官方与地图数据分成两组。
+
+快照保留旅行、正式需求、上一版计划及对应反馈、协商、基础/目标版本、运行/请求ID和未提交成员ID。与运行记录、旅行状态一起提交；新worker使用快照，历史任务没有的快照不伪造回填。
+
+目录JSON字段以 `schemas/catalog.py` 为准：来源和核实日期必填；未知数值为null；开放窗口采用ISO星期1–7及日期例外，缺星期表示未知，空窗口表示关闭。周历和路线有维护有效期；每个地点带时区；当前事实适配只支持Asia/Shanghai。交通质量为verified/estimated/unknown，费用0为有依据的该项零金额、null为未知；费用CNY人均，耗时分钟，坐标须与坐标系一起提供。
+
+完整说明、数据来源与覆盖限制见[A交付](A_DELIVERY.md)。
+
+官方数据包及资源哈希见 `backend/data/catalog/official_mct.manifest.json`。地点新增可空的省份、城市、地址、景区等级、供应商标识和营业原文；类别扩展hotel。路线新增供应商、带时区的查询时间及服务日期，仍按方向和方式保存最近缓存，不是历史票价数据库。政府目录来源与地名社区参考表的区别见 [A交付的数据来源](A_DELIVERY.md#3-数据来源覆盖与语义)。
+
+> 前四节保留 2026-11-11 基线；2026-11-12 C 业务扩展见第 5 节，覆盖旧的“计划未持久化/反馈未实现”描述。最终字段以 schemas 和 Swagger 为准。
 
 ## 1. API 模型
 
@@ -132,7 +169,7 @@ OpenID 只存在 SQLite，不属于 API `User`。客户端不会获得微信 `se
 | `TimelineNode` | `id`；`type`；`city`；`title`；`start_time`；`end_time`；`estimated_cost`；`description`；`inspirations` |
 | `InspirationLink` | `platform`；`title`；`source_url`；`cover_url` |
 
-`TimelineNode.type` 仅允许 `poi`、`intercity_transport`、`meal`、`rest`。`estimated_cost` 默认 0。时间字段是字符串，Pydantic 本身不校验格式；Validator 按 `HH:mm` 解析。
+`TimelineNode.type` 仅允许 `poi`、`intercity_transport`、`meal`、`rest`。`estimated_cost` 默认 0；该默认不代表A的未知费用已确认免费。B不能通过省略字段或null转0来绕过未知价格；硬预算处理见[A接入费用契约](A_INTEGRATION.md#33-费用字段契约)。时间字段是字符串，Pydantic 本身不校验格式；Validator 按 `HH:mm` 解析。
 
 `InspirationLink.platform` 仅允许 `xiaohongshu`、`other`，默认 `xiaohongshu`；当前内容来自固定 JSON，没有真实抓取或平台 API。
 
@@ -245,3 +282,26 @@ Agent 运行状态允许 `pending`、`running`、`waiting_for_organizer`、`comp
 5. 回收站超期清理发生在读取回收站时，不是定时任务。
 6. 当前计划、反馈、决策和版本历史没有持久化结构；实现后必须先补充表设计与 API 契约。
 7. `prototype.html` 中的节点详情、反馈汇总、锁定终版和人工编辑字段不是现有后端数据模型的一部分。
+
+## 5. C 业务扩展（2026-11-12）
+
+新增 `trip_business_state` 表：`trip_id TEXT PRIMARY KEY`，`payload TEXT NOT NULL`。JSON 对应 `schemas/business.py::BusinessState`，和 Trip 状态在同一事务写入。A 可在保持事务语义的前提下拆表并迁移数据。
+
+| 数据 | 含义 |
+|---|---|
+| plans | 已发布完整计划列表，最多 3 个 AI 版本 |
+| feedback | `version:user_id` 键，每成员每版本一条；含 plan_id、decision、content、node_id、updated_at |
+| runs | StoredRun 字典；持久化幂等键、目标版本、前状态、重试次数和校验问题 |
+| active_run_id | 当前运行任务，同一旅行最多一个 |
+| decisions | 协商问题、原文、解读、revision、状态 |
+| confirmation | 确认人、计划、时间、direct_lock 和 unanimous |
+| manual_revision | 手工修订计数，与 AI version 分开 |
+| manual_history | 每次手工修改前的完整计划快照；没有公开读取/回滚接口 |
+
+新增 RunRequest、RunView、ConfirmPlan、ManualPlanUpdate、ConsensusRequest、ConfirmDecision，详见 [请求示例](C_BACKEND_HANDOFF.md)。RunView 不暴露 request_id、fingerprint、原始个人需求等内部数据。
+
+PlanResponse 新增 manual_revision（默认 0），TimelineNode 新增可空 poi_id；原有计划字段兼容。费用统一按人均、同一币种表达，禁止 NaN/Infinity。PreferencePayload 可用时间须为当地 `YYYY-MM-DD HH:mm`，结束晚于开始；FeedbackPayload 在 needs_changes 时要求非空文字。
+
+验证事实模型定义在 schemas/validation.py。PlaceFacts 记录按日期营业窗口，LegFacts 记录节点间交通和步行分钟数。该事实输入来自服务端 A/B 适配器，不接受手工编辑客户端提交的“已验证”标记。
+
+原始成员需求继续仅通过 preferences/me 对本人开放；反馈及任务返回不会直接包含其他成员的原始需求。旧 demo-trip 的计划/AgentRunContext 仍保留内存路径，真实旅行改走 BusinessStore。

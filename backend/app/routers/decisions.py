@@ -1,16 +1,29 @@
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends
 
-from ..schemas import DecisionConfirmation
+from ..dependencies import get_current_user
+from ..schemas import User
+from ..schemas.business import ConfirmDecision, ConsensusRequest, DecisionRecord, RunView
+from ..services.business_service import business_service
 
 
 router = APIRouter(prefix="/api/trips", tags=["organizer decisions"])
 
 
-@router.get("/{trip_id}/decisions", status_code=501)
-def list_decisions(trip_id: str):
-    raise HTTPException(status_code=501, detail="待决策事项接口等待 AI 与后端成员实现")
+@router.get("/{trip_id}/decisions", response_model=list[DecisionRecord])
+def list_decisions(trip_id: str, user: User = Depends(get_current_user)):
+    return business_service.get_decisions(trip_id, user)
 
 
-@router.post("/{trip_id}/decisions/{decision_id}/confirm", status_code=501)
-def confirm_decision(trip_id: str, decision_id: str, payload: DecisionConfirmation):
-    raise HTTPException(status_code=501, detail="协商结论确认接口等待 AI 与后端成员实现")
+@router.post("/{trip_id}/decisions/{decision_id}/consensus", status_code=202, response_model=RunView)
+def submit_consensus(trip_id: str, decision_id: str, payload: ConsensusRequest,
+                     tasks: BackgroundTasks, user: User = Depends(get_current_user)):
+    run = business_service.submit_consensus(trip_id, decision_id, user, payload)
+    if run.status == "pending":
+        tasks.add_task(business_service.execute_run, trip_id, run.id)
+    return run
+
+
+@router.post("/{trip_id}/decisions/{decision_id}/confirm", response_model=DecisionRecord)
+def confirm_decision(trip_id: str, decision_id: str, payload: ConfirmDecision,
+                     user: User = Depends(get_current_user)):
+    return business_service.confirm_decision(trip_id, decision_id, user, payload)

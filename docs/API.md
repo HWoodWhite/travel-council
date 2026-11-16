@@ -1,6 +1,28 @@
 # 智游plan API 文档（按当前代码核对）
 
-> 核对基线：2026-11-11 当前工作区。接口以 `backend/app/routers/`、`services/` 和 `schemas/` 为准。本文同时标明已实现、固定 501 占位以及尚不存在的接口。
+## A 增量：只读地点与交通目录
+
+以下接口要求原有 Bearer Token，返回字段模型见 `backend/app/schemas/catalog.py`，对接说明见 [A 模块交接](A_DELIVERY.md)。写入仅通过本地导入/采集 CLI，不提供公共写接口。
+
+省级地区标签统一为简称，“广东”与“广东省”查询得到相同结果；API返回规范简称。城市继续沿用项目标签“广州/佛山/顺德”，不自动把顺德并入佛山查询结果。未知城市、票价和开放信息保持null。
+
+| 方法 | 路径 | 返回 |
+|---|---|---|
+| GET | `/api/catalog/pois?city=广州&limit=100&offset=0` | `Poi[]`，城市可省略，limit 1–200 |
+| GET | `/api/catalog/pois?province=广东&keyword=丹霞&category=attraction` | 地区、名称关键词及类型组合过滤，可分页 |
+| GET | `/api/catalog/pois/{poi_id}` | `Poi`，不存在404 |
+| GET | `/api/catalog/routes?from_poi_id=...&to_poi_id=...&mode=walking` | `Route[]`，mode可省略；无记录返回空数组 |
+| GET | `/api/catalog/resolve?city=北京&keyword=故宫博物院` | 本地PlaceResolution；歧义不选第一项，默认过滤景点/博物馆/公园，可指定category |
+| GET | `/api/catalog/pois/{poi_id}/visit?date=2026-11-16` | OpeningAssessment；known/closed/unknown，非法日期422 |
+| GET | `/api/catalog/coverage` | 实际数量、地区分布、城市/坐标完整度及地图配置状态，不含Key |
+
+`sources` 包含来源URL、checked_on及字段核实说明。0表示有依据的该项零费用，不作为未知占位。地点门票 `ticket_cny`、路线 `duration_minutes/walking_minutes/cost_cny` 为 null 时表示未知；`quality=estimated` 表示估算，不能展示为已经实测。所有费用为CNY人均，所有耗时为分钟，路线区分方向。前端不得把未知转换成0；基础免费范围及estimated交通票价需结合来源、日期和quality显示。
+
+全国官方名录的`city/address`也可能为null；`province/scenic_grade`提供地区及等级，`provider/provider_id`记录来源标识。地图可补`adcode/opening_hours_text`，营业原文不直接等于严格日期周历。路线的`observed_at`带时区，`service_date/departure_time`记录出发日期和指定时间，缓存须同时核对这些参数和交通方式。按交付流程初始化的库包含5347条官方记录及7条细化样本；初始化不会自动填充地图坐标，不能只读取第一页作为全部结果。
+
+A另提供内部Python统一供数`PlanningDataService.prepare_for_run(trip_id,run_id,request)`，无需新增公共写接口。它可显式联网，返回候选、日期营业、交通方案/分段和逐项失败；模型在schemas/planning_data.py，`scripts/prepare_data.py schema`可生成当前JSON Schema。公共目录查询全部不联网，路线列表可能包含旧观察，使用前须判断时效。供数、状态、预算及事实适配限制见[A正式交付](A_DELIVERY.md)；费用、问题类型和blocking处理要求见[A_INTEGRATION第3节](A_INTEGRATION.md#3-b规划服务接入)。
+
+> 更新：2026-11-13。C业务接口及A数据适配已实现；真实AI和前端联合验收待小组接入。详细示例见 [C 模块交接](C_BACKEND_HANDOFF.md)。
 
 ## 1. 基础约定
 
@@ -11,7 +33,7 @@
 - 日期时间响应：ISO 8601，SQLite 当前写入 UTC 偏移
 - 通用错误：`{"detail":"错误原因"}`
 - Pydantic 校验失败：HTTP 422，FastAPI 标准校验错误数组
-- 除 `/health`、登录、静态头像以及两个 501 占位模块外，当前业务接口都要求 Bearer Token。
+- 除 `/health`、登录和静态头像外，业务接口都要求 Bearer Token。
 
 ```http
 Authorization: Bearer <access_token>
@@ -42,13 +64,13 @@ Authorization: Bearer <access_token>
 | POST | `/api/trips/{trip_id}/join-requests/{member_id}` | 是 | 已实现 | 发起人审批重入 |
 | GET | `/api/trips/{trip_id}/preferences/me` | 是 | 已实现 | 当前用户自己的需求 |
 | PUT | `/api/trips/{trip_id}/preferences/me` | 是 | 已实现 | 保存/提交自己的需求 |
-| POST | `/api/trips/{trip_id}/generate` | 是 | 已实现（Mock） | 生成固定模板计划 |
-| GET | `/api/trips/{trip_id}/plans` | 是 | 已实现（内存） | 获取当前内存计划 |
-| GET | `/api/trips/{trip_id}/decisions` | 否* | 固定 501 | 占位：待决策事项 |
-| POST | `/api/trips/{trip_id}/decisions/{decision_id}/confirm` | 否* | 固定 501 | 占位：确认协商结论 |
-| POST | `/api/trips/{trip_id}/feedback` | 否* | 固定 501 | 占位：成员反馈 |
+| POST | `/api/trips/{trip_id}/generate` | 是 | 兼容入口 | 同步生成 V1；建议迁移到 planning-runs |
+| GET | `/api/trips/{trip_id}/plans` | 是 | 已实现 | 获取当前持久化计划；旧 demo-trip 仍用内存 |
+| GET | `/api/trips/{trip_id}/decisions` | 是 | 已实现 | 发起人查看待决策事项 |
+| POST | `/api/trips/{trip_id}/decisions/{decision_id}/confirm` | 是 | 已实现 | 发起人确认最新解读 |
+| POST | `/api/trips/{trip_id}/feedback` | 是 | 已实现 | 提交当前版本的反馈 |
 
-\* 三个占位路由目前没有挂认证依赖，但总会返回 501，不代表允许匿名使用；实现时应补成员身份和权限校验。
+新增 planning-runs、revise、confirm、版本列表、手工编辑和反馈读取接口见第 8 节。
 
 ## 3. 系统与登录
 
@@ -211,7 +233,7 @@ Authorization: Bearer <access_token>
 
 已经是有效成员时直接返回 `joined`；旅行最多 6 人。邀请码不存在 404、满员 409、空昵称 422。
 
-当前接口没有校验旅行状态，因此 `dissolved` 旅行在仅调用 API 的情况下仍可能加入；个人归档但仍留在 `Trip.members` 的用户再次输入邀请码时，也可能被直接恢复 membership。这些是现有实现边界，不应当当作产品规则。
+解散旅行禁止加入；开始规划后禁止新增成员或审批重入，返回 409。已存在的有效成员可在非解散旅行重复加入。
 
 ### DELETE `/api/trips/{trip_id}/members/{member_id}`
 
@@ -227,13 +249,13 @@ Authorization: Bearer <access_token>
 [{"user_id":"user-...","nickname":"小雨","requested_at":"2026-11-11T00:00:00+00:00"}]
 ```
 
-非发起人返回 403。当前 Router 未显式转换该路径上的旅行不存在异常，应视为实现缺口，不要依赖稳定错误码。
+非发起人返回 403；旅行不存在由全局异常处理返回 404。
 
 ### POST `/api/trips/{trip_id}/join-requests/{member_id}?approve=true|false`
 
 仅发起人使用。批准时检查人数、从用户资料构造成员、恢复 membership 并标为 `approved`；拒绝标为 `rejected`。返回 `Trip`。
 
-非发起人 403；申请不存在/已处理、满员、申请用户不存在为 409。旅行不存在异常同样尚未在该 Router 显式转换。
+非发起人 403；申请不存在/已处理、满员、申请用户不存在为 409。旅行不存在返回 404；开始规划后不能审批成员变更。
 
 ## 7. 旅行需求
 
@@ -260,78 +282,46 @@ Authorization: Bearer <access_token>
 
 - 草稿 `submitted=false` 时业务字段可为空。
 - 正式提交时 `budget > 0` 且 `pace` 必须存在，否则 422。
-- 已存在正式提交记录不能再次更新，返回 409。
+- 已存在正式提交记录不能再次更新，返回 409。开始规划后也禁止补交或修改草稿。
 - 旅行不存在 404、不是成员 403。
 
 响应为完整 `PreferenceRecord`。字段见 [DATA_DICTIONARY.md](./DATA_DICTIONARY.md)。
 
-## 8. 计划（当前为 Mock）
+## 8. C 业务闭环（已实现的后端接口）
 
-### POST `/api/trips/{trip_id}/generate?force=false`
+查找这些接口具体写在哪个文件、哪个函数，以及请求/响应模型，见 [交接文档第 6 节“接口与代码位置对照”](C_BACKEND_HANDOFF.md)。前端现有调用与新接口的差异见同文第 7 节。
 
-真实旅行仅发起人可调用；`demo-trip` 绕过发起人和未提交成员限制。有未提交成员且 `force=false` 时返回 409；`force=true` 可继续。
+完整请求示例、权限、错误码及前端轮询方式见 [C 模块 HTTP 契约](C_BACKEND_HANDOFF.md#3-dhttp-接口约定)。以下路径统一以 `/api/trips/{trip_id}` 为前缀。
 
-当前实现不读取成员需求，而从 `contracts/examples/plans.json` 取第一份有 days 的固定计划，由 Mock Agent 只替换 `trip_id`、`version` 和名称。基础校验通过后将计划存入进程内存，并把旅行状态设为 `reviewing`。
+| 方法 | 路径 | 用途 |
+|---|---|---|
+| POST | `/planning-runs` | 发起人生成/继续 V1，202 + RunView |
+| POST | `/revise` | 发起人根据反馈生成 V2/V3，202 + RunView |
+| GET | `/planning-runs/{run_id}` | 成员查询运行状态、校验问题与错误 |
+| GET | `/plans` | 当前 PlanResponse，含 manual_revision |
+| GET | `/plans/versions` | AI 版本、手工修订号、确认记录 |
+| GET | `/plans/versions/{version}` | 已发布的指定版本 |
+| POST | `/feedback` | 成员提交当前版本反馈 |
+| GET | `/feedback/me` | 自己的反馈；可选 version 查询参数 |
+| GET | `/feedback` | 发起人先提交自身反馈，再查看全员意见 |
+| GET | `/decisions` | 发起人查询问题及解读 |
+| POST | `/decisions/{id}/consensus` | 提交协商原文并创建解读任务，202 |
+| POST | `/decisions/{id}/confirm` | 确认指定 revision 的解读 |
+| POST | `/confirm` | 全员接受后确认，或二次确认后直接锁定 |
+| PUT | `/plans/current` | 确认后保存完整手工修改；校验失败不保存 |
 
-接口没有检查旅行当前状态，因此后端层面没有阻止对 `dissolved` 或其他非预期状态重复生成；每次生成会覆盖同一进程内的当前计划。
+新业务错误为 `{"detail":{"code":"...","message":"..."}}`，422 校验错误可包含 issues。旧接口的字符串 detail 仍保留。真实旅行要求有效成员关系，权限不足 403，状态或过期版本 409。
 
-```json
-{
-  "trip_id": "trip-...",
-  "version": 1,
-  "plan": {
-    "id": "plan-v1",
-    "trip_id": "trip-...",
-    "version": 1,
-    "name": "AI 协调行程",
-    "score": 92,
-    "estimated_cost_per_member": 1280,
-    "pace": "balanced",
-    "summary": "...",
-    "warnings": [],
-    "days": []
-  }
-}
-```
+### 兼容 `/generate`
 
-错误：旅行不存在 404；非成员或真实旅行非发起人由当前代码返回 403（文案统一为“你还没有加入这场旅行”）；未提交成员 409；模板/校验失败 422。
+真实旅行上此接口进入同一业务层，保留同步 PlanResponse 返回格式。长任务建议改用 planning-runs。默认未配置 B 的规划器时返回 503；显式 `PLANNING_PROVIDER=mock` 使用固定四天模板，仍须通过旅行和成员条件校验。
 
-### GET `/api/trips/{trip_id}/plans`
+旧 demo-trip 是独立展示样例：登录后可调用同步 generate/get plans，仍使用固定模板和内存数据。它不具备真实 membership，不用于反馈、协商或手工编辑测试。
 
-成员获取当前进程内计划，响应同上。没有生成或后端重启后返回 404。真实旅行非成员返回 403；`demo-trip` 为登录用户演示例外。
+## 9. 仍待集成的能力
 
-## 9. 固定 501 占位接口
-
-### GET `/api/trips/{trip_id}/decisions`
-
-始终返回 501：`待决策事项接口等待 AI 与后端成员实现`。
-
-### POST `/api/trips/{trip_id}/decisions/{decision_id}/confirm`
-
-请求模型 `{"content":"..."}`，始终返回 501：`协商结论确认接口等待 AI 与后端成员实现`。
-
-### POST `/api/trips/{trip_id}/feedback`
-
-```json
-{
-  "plan_id": "plan-v1",
-  "decision": "needs_changes",
-  "content": "第二天下午希望更轻松",
-  "node_id": "optional-node-id"
-}
-```
-
-`decision` 仅允许 `accept` 或 `needs_changes`，但路径始终返回 501：`成员反馈接口等待后端负责人实现`。
-
-## 10. 原型有设计、代码中尚不存在的接口
-
-- 生成 V2/V3 的 `revise`。
-- 最终确认/直接锁定的 `confirm`。
-- 发起人查看全员反馈。
-- 发起人手工新增、修改、删除或排序行程节点。
-- 节点详情、备选方案或灵感内容的独立资源接口。
-- 计划版本列表、历史版本、回滚。
-- 服务端待办、通知和消息推送。
-- 服务端旅行需求模板。
-
-新增这些能力前，应先同步更新本文件和 [DATA_DICTIONARY.md](./DATA_DICTIONARY.md)，再实现后端与前端。
+- B 的真实 LLM 生成、修复、协商问题识别及解读。
+- A已提供数据/存储与事实适配；地图预测的业务校验政策、真实模型及正式部署仍需共同集成。
+- D 的反馈、协商、轮询、版本及手工编辑页面。
+- 结构化硬约束变更、手工历史读取/回滚、服务端通知。
+- 生产级持久任务队列和多实例支持。

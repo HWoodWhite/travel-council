@@ -1,8 +1,10 @@
 # 智游plan（Travel Council）
 
+A模块文档：[交付范围与技术契约](docs/A_DELIVERY.md)、[B/D接入说明](docs/A_INTEGRATION.md)、[地图服务配置](docs/A_MAP_SETUP.md)、[验证报告](docs/A_TEST_REPORT.md)。交付分支feat/a-data-storage包含业务后端基线8f1e804，变更入口为[PR #2](https://github.com/ljllynn126/travel-council/pull/2)。后端最近124项回归通过；真实模型、前端/真机及多人流程需联合验收。
+
 面向 1–6 人、1–5 天、1–5 座城市短途旅行的微信小程序课程项目。
 
-> 当前版本已经完成登录、个人资料、旅行创建/加入、成员管理、需求收集、旅行列表、待办、回收站和 Mock 行程展示。规划结果仍来自固定 JSON 模板，没有接入真实大模型、地图或 POI 服务；反馈、多轮修订、最终锁定和人工编辑仍是后续设计。
+> 已有登录、旅行和需求收集页面。业务后端提供反馈、版本、协商、确认、编辑及持久化；A模块提供官方景区目录、地图适配和供数服务，已完成受控真实查询验证。真实规划器及正式页面仍需集成。业务接口见 [C模块交接](docs/C_BACKEND_HANDOFF.md)。
 
 ## 1. 当前实现状态
 
@@ -17,12 +19,12 @@
 | 待办 | 已实现（前端派生） | 待处理、等待中、已完成；包括重入审批 |
 | 删除/回收站 | 已实现 | 已结束或已解散旅行可个人归档，14 天内恢复 |
 | 数据同步 | 已实现（轮询） | 全局 3 秒成员关系同步，部分页面 5 秒业务刷新 |
-| 行程生成 | Mock | 固定模板 + 基础程序校验，不读取成员需求 |
+| 行程生成 | 后端接口就绪 | 异步任务与校验已实现；真实 AI 待 B 接入，可显式启用固定模板 Mock |
 | 行程展示 | 已实现（只读） | 评分、预算、节奏、Day 切换和时间轴 |
-| AI 待决策、成员反馈 | 占位 | 路由存在但固定返回 501 |
-| V2/V3、最终确认、人工编辑 | 未实现 | 只在 PRD 和全流程原型中设计 |
+| AI 待决策、成员反馈 | 后端已实现 | 协商记录和反馈 API；问题生成/解读待 B，页面待 D |
+| V2/V3、最终确认、人工编辑 | 后端已实现 | 状态、版本、权限和 Validator；真实 AI 修订及前端仍待接入 |
 
-完整现状见 [技术架构](docs/ARCHITECTURE.md)、[API 文档](docs/API.md) 和 [数据字典](docs/DATA_DICTIONARY.md)。
+当前契约见 [API 文档](docs/API.md)、[数据字典扩展](docs/DATA_DICTIONARY.md) 和 [C 模块交接](docs/C_BACKEND_HANDOFF.md)；[技术架构](docs/ARCHITECTURE.md) 保留旧基线供参考。
 
 ## 2. 技术栈
 
@@ -31,7 +33,7 @@
 - 数据：SQLite；头像保存在后端本机目录。
 - 测试：pytest、FastAPI TestClient、`vue-tsc`、H5/微信小程序构建。
 
-计划和 Agent 运行上下文目前只保存在后端进程内存，重启后会丢失。用户、会话、旅行、成员关系、需求和重入申请保存在 SQLite。
+真实旅行的计划、反馈、版本、协商和运行记录存入 SQLite 的 trip_business_state 表；旧 demo-trip 的演示计划仍在内存。用户、会话、旅行、成员关系、需求和重入申请继续使用原有 SQLite 表。
 
 ## 3. 项目目录
 
@@ -40,10 +42,10 @@ travel-council/
 ├── backend/                 FastAPI 后端
 │   ├── app/routers/         API 路由
 │   ├── app/services/        登录、旅行和规划流程
-│   ├── app/repositories/    SQLite 与内存计划存储
+│   ├── app/repositories/    SQLite 身份/旅行存储、业务事务适配器
 │   ├── app/schemas/         Pydantic 数据契约
 │   ├── app/agents/          Mock Planning Agent、未接入的 Review Agent
-│   ├── app/validators/      基础计划校验
+│   ├── app/validators/      时间、费用、偏好及事实数据校验
 │   └── tests/               后端测试
 ├── miniapp/                 uni-app 小程序/H5 前端
 │   └── src/
@@ -64,11 +66,11 @@ travel-council/
 建议安装：
 
 - Node.js 18 或以上版本。
-- Python 3.9 或以上版本。
+- Python 3.10 或以上版本（本地测试使用 3.12）。
 - 微信开发者工具。
 - Git。
 
-首次安装推荐直接使用项目脚本：
+macOS/Linux首次安装可使用项目脚本：
 
 ```bash
 ./scripts/setup.sh
@@ -96,11 +98,16 @@ cd miniapp
 npm ci
 ```
 
-Windows PowerShell 启用虚拟环境时使用：
+Windows PowerShell从仓库根目录安装或更新后端环境：
 
 ```powershell
-backend\.venv\Scripts\Activate.ps1
+# 首次创建；已有backend/.venv时跳过。
+py -3 -m venv backend/.venv
+backend/.venv/Scripts/python.exe -m pip install -r backend/requirements.txt
+backend/.venv/Scripts/python.exe -c "from zoneinfo import ZoneInfo; print(ZoneInfo('Asia/Shanghai'))"
 ```
+
+预期输出Asia/Shanghai。requirements显式包含tzdata，用于Windows及缺少系统IANA数据库的环境；已有环境也需更新依赖并重启后端/校验进程。使用同一虚拟环境Python安装与启动，无需激活脚本。平台依据见[Python zoneinfo文档](https://docs.python.org/3/library/zoneinfo.html#data-sources)。
 
 不要把 `node_modules/`、`backend/.venv/` 或本机 `.env` 提交到 Git。
 
@@ -188,7 +195,7 @@ VITE_API_BASE_URL=http://电脑局域网IP:8000
 3. H5 生产构建。
 4. 微信小程序生产构建。
 
-本次文档核对时，7 个后端测试、前端类型检查、H5 构建和微信小程序构建均通过。
+后端测试包含原有登录/旅行测试和新增的业务闭环、权限、持久化、并发及 Validator 测试。前端本次没有修改；之前的类型检查和构建结果不代替 D 对新接口的联调。
 
 ## 8. 主要运行流程
 
@@ -199,11 +206,11 @@ VITE_API_BASE_URL=http://电脑局域网IP:8000
 → 创建旅行或通过邀请码加入
 → 各成员保存并正式提交自己的需求
 → 发起人启动生成（可确认忽略未提交成员）
-→ 后端返回固定 Mock 计划并标记 reviewing
+→ 后端调用已配置的规划器并校验，成功后标记 reviewing
 → 只读时间轴展示
 ```
 
-真实 AI 反馈闭环尚未接通。`about` 页面和交接原型中描述的 V2/V3、全员反馈和人工编辑属于产品目标，不是当前可操作功能。
+新后端还支持反馈 → V2/V3 → 确认 → 手工编辑，前端尚未接入。真实 AI 仍未接通；不配置规划器时返回 503。显式设置 PLANNING_PROVIDER=mock 可测试固定四天模板，详见交接指南。
 
 ## 9. 关键业务规则
 
@@ -217,22 +224,24 @@ VITE_API_BASE_URL=http://电脑局域网IP:8000
 - 回收站保存 14 天，清理发生在读取回收站时。
 - 发起人可以解散未结束旅行。
 
-当前后端尚未在“加入”和“生成”入口阻止 `dissolved` 旅行，这是实现缺口，不应当作产品规则。
+真实旅行在规划开始后冻结成员和原始需求；解散后拒绝新的生成，晚到的异步结果不会重新激活旅行。
 
 ## 10. 当前主要限制
 
-- 没有真实 LLM、POI、地图、天气、交通、开放时间和外部内容服务。
-- 计划是固定模板，不读取成员需求；重启后计划丢失。
-- Validator 只检查节点 ID、时间范围、相邻重叠和负费用。
-- 决策与反馈接口固定返回 501。
-- 没有多版本计划、最终锁定、节点详情弹层或发起人人工编辑。
+- 真实LLM尚未接入。已有官方景区目录、细化场馆及地图接口；已实际验证广州/佛山/顺德六类采集、五个场馆详情及三种交通方式，包括两段跨城市标签的公交线路，结果见[真实接口验收](docs/A_TEST_REPORT.md)。已验证一次指定未来日期/时间的公交返回；天气、预约库存等未接入，缺失字段保持未知。
+- Mock 仍是固定模板，不根据成员反馈调整路线；真实规划器待 B 实现。
+- 缺少事实数据时营业时间、交通等返回“尚未验证”警告；饮食等自由文字条件不能自动证明满足。
+- 协商暂不支持结构化撤销原始硬约束；仍会校验原始需求。
+- 反馈、版本、确认和手工编辑的正式页面待 D 接入；手工历史尚无回滚接口。
 - 待办由前端派生，没有服务端待办或通知。
 - 同步采用 3/5 秒轮询，没有 WebSocket。
 - 需求模板只存当前设备，换设备不会同步。
-- SQLite 和头像是单机存储，不适合多实例生产部署。
+- 当前业务事务适配器及 BackgroundTasks 仅支持单 worker 本地部署；重启中断任务需重试。
 
 ## 11. 文档索引
 
+- [C 模块交接与 Swagger 测试指南](docs/C_BACKEND_HANDOFF.md)
+- [C 模块本地测试记录](docs/C_LOCAL_TEST_REPORT.md)
 - [产品需求与实现状态](docs/PRD.md)
 - [技术架构](docs/ARCHITECTURE.md)
 - [API 文档](docs/API.md)
@@ -242,6 +251,8 @@ VITE_API_BASE_URL=http://电脑局域网IP:8000
 - [当前全流程原型](docs/prototype-v2.html)
 
 ## 12. 代码修改入口
+
+C 模块逐项接口对应的 Router 文件、函数、业务函数和模型，以及 A/B/D 对接位置，见 [C 模块交接文档第 6–7 节](docs/C_BACKEND_HANDOFF.md)。
 
 - 页面：`miniapp/src/pages/`
 - 前端业务接口：`miniapp/src/services/modules/`

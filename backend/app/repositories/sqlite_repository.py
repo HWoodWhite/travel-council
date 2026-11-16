@@ -5,6 +5,7 @@ import hashlib
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from threading import RLock
+from contextlib import contextmanager
 from typing import Dict, List, Optional
 
 from ..schemas import Plan, PreferencePayload, PreferenceRecord, Trip, User
@@ -25,14 +26,16 @@ def _load_json(filename: str):
 
 
 class SQLiteRepository:
-    """SQLite persistence for users, sessions, trips and membership.
+    """SQLite identity/trip storage and additive A/C schema upgrades.
 
-    Plans remain mock data for the current planning prototype, while identity and
-    trip ownership are durable and ready to be replaced by a hosted database.
+    Real-trip business state is persisted by BusinessStore on this connection.
+    Only legacy demo plans remain in the in-memory plans dictionary.
     """
 
-    def __init__(self):
-        database_path = os.getenv("TRAVEL_COUNCIL_DB_PATH", "").strip() or str(DEFAULT_DATABASE_PATH)
+    def __init__(self, database_path=None):
+        database_path = str(database_path) if database_path is not None else (
+            os.getenv("TRAVEL_COUNCIL_DB_PATH", "").strip() or str(DEFAULT_DATABASE_PATH)
+        )
         if database_path != ":memory:":
             Path(database_path).parent.mkdir(parents=True, exist_ok=True)
         self.connection = sqlite3.connect(database_path, check_same_thread=False)
@@ -40,7 +43,23 @@ class SQLiteRepository:
         self.lock = RLock()
         self.plans: Dict[str, Plan] = {}
         self._create_tables()
+        from .migrations import apply_migrations
+        apply_migrations(self)
         self._seed_demo_trip()
+
+    @contextmanager
+    def write_transaction(self):
+        """Serialize one unit of work, rejecting accidental nested commits."""
+        with self.lock:
+            if self.connection.in_transaction:
+                raise RuntimeError("不能嵌套数据库写入，请使用当前事务的 connection")
+            self.connection.execute("BEGIN IMMEDIATE")
+            try:
+                yield self.connection
+                self.connection.commit()
+            except BaseException:
+                self.connection.rollback()
+                raise
 
     def _create_tables(self):
         with self.lock, self.connection:
@@ -123,7 +142,7 @@ class SQLiteRepository:
 
     def create_user(self, user_id: str, openid: str) -> User:
         now = _now()
-        with self.lock, self.connection:
+        with self.write_transaction():
             self.connection.execute(
                 "INSERT INTO users (id, openid, nickname, avatar_url, gender, created_at, updated_at) VALUES (?, ?, ?, NULL, NULL, ?, ?)",
                 (user_id, openid, "微信用户", now.isoformat(), now.isoformat()),
@@ -137,7 +156,7 @@ class SQLiteRepository:
         now = _now()
         next_avatar = current.avatar_url if avatar_url is None else avatar_url
         next_gender = current.gender if gender is None else gender
-        with self.lock, self.connection:
+        with self.write_transaction():
             self.connection.execute(
                 "UPDATE users SET nickname = ?, avatar_url = ?, gender = ?, updated_at = ? WHERE id = ?",
                 (nickname, next_avatar, next_gender, now.isoformat(), user_id),
@@ -148,7 +167,7 @@ class SQLiteRepository:
 
     def save_session(self, token: str, user_id: str, expires_at: datetime):
         token_digest = hashlib.sha256(token.encode("utf-8")).hexdigest()
-        with self.lock, self.connection:
+        with self.write_transaction():
             self.connection.execute(
                 "INSERT OR REPLACE INTO sessions (token, user_id, expires_at) VALUES (?, ?, ?)",
                 (token_digest, user_id, expires_at.isoformat()),
@@ -194,7 +213,7 @@ class SQLiteRepository:
 
     def save_trip(self, trip: Trip) -> Trip:
         now = _now().isoformat()
-        with self.lock, self.connection:
+        with self.write_transaction():
             self.connection.execute(
                 """
                 INSERT INTO trips (id, payload, created_at, updated_at)
@@ -206,7 +225,7 @@ class SQLiteRepository:
         return trip
 
     def add_membership(self, trip_id: str, user_id: str, role: str):
-        with self.lock, self.connection:
+        with self.write_transaction():
             self.connection.execute(
                 """
                 INSERT INTO trip_memberships (trip_id, user_id, role, joined_at, archived_at)
@@ -224,12 +243,12 @@ class SQLiteRepository:
         return row is not None
 
     def remove_membership(self, trip_id: str, user_id: str):
-        with self.lock, self.connection:
+        with self.write_transaction():
             self.connection.execute("DELETE FROM trip_preferences WHERE trip_id = ? AND user_id = ?", (trip_id, user_id))
             self.connection.execute("DELETE FROM trip_memberships WHERE trip_id = ? AND user_id = ?", (trip_id, user_id))
 
     def save_join_request(self, trip_id: str, user_id: str, nickname: str, status: str):
-        with self.lock, self.connection:
+        with self.write_transaction():
             self.connection.execute(
                 """INSERT INTO trip_join_requests (trip_id, user_id, nickname, status, requested_at)
                 VALUES (?, ?, ?, ?, ?) ON CONFLICT(trip_id, user_id) DO UPDATE SET
@@ -248,14 +267,14 @@ class SQLiteRepository:
         ).fetchall()
 
     def archive_membership(self, trip_id: str, user_id: str):
-        with self.lock, self.connection:
+        with self.write_transaction():
             self.connection.execute(
                 "UPDATE trip_memberships SET archived_at = ? WHERE trip_id = ? AND user_id = ?",
                 (_now().isoformat(), trip_id, user_id),
             )
 
     def restore_membership(self, trip_id: str, user_id: str):
-        with self.lock, self.connection:
+        with self.write_transaction():
             self.connection.execute(
                 "UPDATE trip_memberships SET archived_at = NULL WHERE trip_id = ? AND user_id = ?",
                 (trip_id, user_id),
@@ -263,7 +282,7 @@ class SQLiteRepository:
 
     def list_archived_trips_for_user(self, user_id: str):
         cutoff = (_now() - timedelta(days=14)).isoformat()
-        with self.lock, self.connection:
+        with self.write_transaction():
             self.connection.execute(
                 "DELETE FROM trip_memberships WHERE user_id = ? AND archived_at IS NOT NULL AND archived_at < ?",
                 (user_id, cutoff),
@@ -294,7 +313,7 @@ class SQLiteRepository:
 
     def save_preference(self, trip_id: str, user_id: str, payload: PreferencePayload) -> PreferenceRecord:
         now = _now()
-        with self.lock, self.connection:
+        with self.write_transaction():
             self.connection.execute(
                 """
                 INSERT INTO trip_preferences (trip_id, user_id, payload, submitted, updated_at)

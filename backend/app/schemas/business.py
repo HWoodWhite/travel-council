@@ -1,0 +1,139 @@
+"""C-owned HTTP contracts; private planning inputs never appear in RunView."""
+from datetime import datetime, timezone
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from .agent import ValidationIssue
+from .feedback import FeedbackPayload
+from .plan import Plan
+
+
+def utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class Command(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+
+class RunRequest(Command):
+    request_id: str = Field(min_length=8, max_length=80)
+    expected_version: int = Field(default=0, ge=0, le=3)
+    force: bool = False
+
+
+class FeedbackRecord(FeedbackPayload):
+    user_id: str
+    version: int
+    updated_at: datetime = Field(default_factory=utc_now)
+
+
+class ConfirmPlan(Command):
+    plan_id: str = Field(min_length=1)
+    expected_manual_revision: int = Field(default=0, ge=0)
+    direct_lock: bool = False
+    acknowledged: bool = False
+
+
+class ManualPlanUpdate(Command):
+    plan_id: str
+    expected_manual_revision: int = Field(ge=0)
+    plan: Plan
+
+
+class DecisionQuestion(Command):
+    # B supplies only a shareable question; never individual raw preferences.
+    question: str = Field(min_length=1, max_length=1000)
+    options: list[str] = Field(min_length=2, max_length=6)
+
+    @field_validator("options")
+    @classmethod
+    def valid_options(cls, values):
+        if any(not value.strip() for value in values):
+            raise ValueError("选项不能为空")
+        return values
+
+
+class DecisionRecord(DecisionQuestion):
+    id: str
+    status: Literal["pending", "interpreting", "interpreted", "confirmed"] = "pending"
+    content: str | None = None
+    interpretation: str | None = None
+    revision: int = 0
+
+
+class ConsensusRequest(Command):
+    request_id: str = Field(min_length=8, max_length=80)
+    expected_revision: int = Field(ge=0)
+    content: str = Field(min_length=1, max_length=2000)
+
+
+class ConfirmDecision(Command):
+    expected_revision: int = Field(ge=1)
+    acknowledged: Literal[True]
+
+
+class RunView(BaseModel):
+    id: str
+    trip_id: str
+    kind: Literal["generate", "revise", "interpret"]
+    target_version: int
+    status: Literal["pending", "running", "waiting_for_organizer", "completed", "failed", "cancelled"] = "pending"
+    provider: str
+    retry_count: int = 0
+    validation_issues: list[ValidationIssue] = Field(default_factory=list)
+    error: str | None = None
+    decision_id: str | None = None
+    created_at: datetime = Field(default_factory=utc_now)
+    updated_at: datetime = Field(default_factory=utc_now)
+
+
+class StoredRun(RunView):
+    request_id: str
+    fingerprint: str
+    previous_status: str
+
+
+class ConfirmationRecord(BaseModel):
+    plan_id: str
+    user_id: str
+    direct_lock: bool
+    unanimous: bool
+    confirmed_at: datetime = Field(default_factory=utc_now)
+
+
+class VersionEntry(BaseModel):
+    plan_id: str
+    version: int
+
+
+class VersionOverview(BaseModel):
+    versions: list[VersionEntry]
+    manual_revision: int
+    confirmation: ConfirmationRecord | None
+    confirmation_applies_to_original: bool
+
+
+class FeedbackOverview(BaseModel):
+    version: int
+    feedback: list[FeedbackRecord]
+    pending_member_ids: list[str]
+
+
+class ManualUpdateResponse(BaseModel):
+    plan: Plan
+    manual_revision: int
+    validation_issues: list[ValidationIssue]
+    confirmation_applies_to_original: bool
+
+
+class BusinessState(BaseModel):
+    plans: list[Plan] = Field(default_factory=list)
+    manual_revision: int = 0
+    manual_history: list[Plan] = Field(default_factory=list)
+    feedback: dict[str, FeedbackRecord] = Field(default_factory=dict)
+    runs: dict[str, StoredRun] = Field(default_factory=dict)
+    active_run_id: str | None = None
+    decisions: list[DecisionRecord] = Field(default_factory=list)
+    confirmation: ConfirmationRecord | None = None

@@ -17,5 +17,5 @@ PIP_CACHE_DIR="$PROJECT_DIR/.cache/pip" python -m pip install --upgrade pip
 PIP_CACHE_DIR="$PROJECT_DIR/.cache/pip" python -m pip install -r requirements.txt
 
 echo ""
-echo "安装完成。请按照 README 的‘日常启动’继续。"
+echo "安装完成。请按照 README 的‘本地启动’继续。"
 

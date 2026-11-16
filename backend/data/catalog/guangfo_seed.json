@@ -1,0 +1,405 @@
+{
+  "schema_version": 1,
+  "pois": [
+    {
+      "id": "gz-gd-museum",
+      "name": "广东省博物馆",
+      "city": "广州",
+      "address": "广州市天河区珠江新城珠江东路2号",
+      "sources": [
+        {
+          "url": "https://www.gdmuseum.org.cn/col88/index",
+          "checked_on": "2026-11-12",
+          "note": "官方预约须知：周一闭馆，周二至周日 09:00–17:00，16:00停止入场；法定节假日另行公告。"
+        },
+        {
+          "url": "https://www.gdmuseum.org.cn/",
+          "checked_on": "2026-11-12",
+          "note": "官方首页核实地址及基本参观免费。"
+        }
+      ],
+      "category": "museum",
+      "ticket_cny": 0,
+      "ticket_checked_on": "2026-11-12",
+      "suggested_minutes": 120,
+      "tags": [
+        "历史文化",
+        "博物馆"
+      ],
+      "opening": {
+        "valid_from": "2026-11-12",
+        "valid_until": "2026-12-12",
+        "weekly": {
+          "1": [],
+          "2": [
+            [
+              "09:00",
+              "17:00"
+            ]
+          ],
+          "3": [
+            [
+              "09:00",
+              "17:00"
+            ]
+          ],
+          "4": [
+            [
+              "09:00",
+              "17:00"
+            ]
+          ],
+          "5": [
+            [
+              "09:00",
+              "17:00"
+            ]
+          ],
+          "6": [
+            [
+              "09:00",
+              "17:00"
+            ]
+          ],
+          "7": [
+            [
+              "09:00",
+              "17:00"
+            ]
+          ]
+        },
+        "last_entry": "16:00"
+      },
+      "notes": "基本参观免费，须预约；收费特展不包含在0元基本门票中。游玩时长为项目建议，馆内步行时间未知。"
+    },
+    {
+      "id": "gz-chen-clan",
+      "name": "陈家祠",
+      "city": "广州",
+      "address": "广州市中山七路",
+      "sources": [
+        {
+          "url": "https://www.gzcjc.com.cn/",
+          "checked_on": "2026-11-12",
+          "note": "官方首页核实名称、街道及09:00–17:30；没有从当前页面确认完整周历和现行票价。"
+        }
+      ],
+      "category": "museum",
+      "suggested_minutes": 90,
+      "tags": [
+        "岭南建筑",
+        "历史文化"
+      ],
+      "notes": "17:00停止售票或入场。周历、门票和馆内步行待核实；不使用网络攻略中的旧闭馆规则。"
+    },
+    {
+      "id": "gz-library",
+      "name": "广州图书馆",
+      "city": "广州",
+      "address": "广州市珠江东路4号",
+      "sources": [
+        {
+          "url": "https://www.gzlib.org.cn/opentime/index.jhtml",
+          "checked_on": "2026-11-12",
+          "note": "官方楼层开放时间表；地址及周三闭馆另见服务页面。"
+        },
+        {
+          "url": "https://www.gzlib.org.cn/dfservprofile/index.jhtml",
+          "checked_on": "2026-11-12",
+          "note": "核实珠江东路4号地址。"
+        },
+        {
+          "url": "https://www.gzlib.org.cn/bunotice/222066.jhtml",
+          "checked_on": "2026-11-12",
+          "note": "周三闭馆日仅开放停车服务，馆内其他区域不开放。"
+        },
+        {
+          "url": "https://www.gzlib.org.cn/index/comContent.jspx?channelId=5161&contentId=215064&page=adimension_",
+          "checked_on": "2026-11-12",
+          "note": "基本公共文化服务免费。"
+        }
+      ],
+      "category": "other",
+      "ticket_cny": 0,
+      "ticket_checked_on": "2026-11-12",
+      "suggested_minutes": 60,
+      "tags": [
+        "阅读",
+        "休息"
+      ],
+      "opening": {
+        "valid_from": "2026-11-12",
+        "valid_until": "2026-12-12",
+        "weekly": {
+          "1": [
+            [
+              "09:00",
+              "21:00"
+            ]
+          ],
+          "2": [
+            [
+              "09:00",
+              "21:00"
+            ]
+          ],
+          "3": [],
+          "4": [
+            [
+              "09:00",
+              "21:00"
+            ]
+          ],
+          "5": [
+            [
+              "09:00",
+              "21:00"
+            ]
+          ],
+          "6": [
+            [
+              "09:00",
+              "21:00"
+            ]
+          ],
+          "7": [
+            [
+              "09:00",
+              "21:00"
+            ]
+          ]
+        },
+        "last_entry": null
+      },
+      "notes": "时间仅适用于通常开放的1–7层及自修区，8–9层等通常17:30结束。基本公共文化服务免费；法定节假日另查公告。"
+    },
+    {
+      "id": "fs-ancestral-temple",
+      "name": "佛山市祖庙博物馆",
+      "city": "佛山",
+      "address": "佛山市禅城区祖庙路21号",
+      "sources": [
+        {
+          "url": "https://www.prdculture.org.cn/ygawlzxw/bwgk/202406/cb17525b38e14e35a978608ec7428b4e.shtml",
+          "checked_on": "2026-11-12",
+          "note": "粤港澳文旅资讯网，信息来源为佛山市祖庙博物馆；核实地址与周一至周日08:30–18:00。"
+        }
+      ],
+      "category": "museum",
+      "suggested_minutes": 120,
+      "tags": [
+        "岭南建筑",
+        "民俗"
+      ],
+      "opening": {
+        "valid_from": "2026-11-12",
+        "valid_until": "2026-12-12",
+        "weekly": {
+          "1": [
+            [
+              "08:30",
+              "18:00"
+            ]
+          ],
+          "2": [
+            [
+              "08:30",
+              "18:00"
+            ]
+          ],
+          "3": [
+            [
+              "08:30",
+              "18:00"
+            ]
+          ],
+          "4": [
+            [
+              "08:30",
+              "18:00"
+            ]
+          ],
+          "5": [
+            [
+              "08:30",
+              "18:00"
+            ]
+          ],
+          "6": [
+            [
+              "08:30",
+              "18:00"
+            ]
+          ],
+          "7": [
+            [
+              "08:30",
+              "18:00"
+            ]
+          ]
+        },
+        "last_entry": null
+      },
+      "notes": "17:30停止售票；现行票价、停止入场规则和表演场次尚未核实。"
+    },
+    {
+      "id": "sd-qinghui-garden",
+      "name": "清晖园博物馆",
+      "city": "顺德",
+      "address": "佛山市顺德区大良街道清晖路23号",
+      "sources": [
+        {
+          "url": "https://www.sdqinghuiyuan.cn/list/foldId/24/tid/26.html",
+          "checked_on": "2026-11-12",
+          "note": "官方票务服务：常规成人票15元，09:00–17:30，17:00停止进园。"
+        }
+      ],
+      "category": "museum",
+      "ticket_cny": 15,
+      "ticket_checked_on": "2026-11-12",
+      "suggested_minutes": 90,
+      "tags": [
+        "岭南园林",
+        "历史文化"
+      ],
+      "opening": {
+        "valid_from": "2026-11-12",
+        "valid_until": "2026-12-12",
+        "weekly": {
+          "1": [
+            [
+              "09:00",
+              "17:30"
+            ]
+          ],
+          "2": [
+            [
+              "09:00",
+              "17:30"
+            ]
+          ],
+          "3": [
+            [
+              "09:00",
+              "17:30"
+            ]
+          ],
+          "4": [
+            [
+              "09:00",
+              "17:30"
+            ]
+          ],
+          "5": [
+            [
+              "09:00",
+              "17:30"
+            ]
+          ],
+          "6": [
+            [
+              "09:00",
+              "17:30"
+            ]
+          ],
+          "7": [
+            [
+              "09:00",
+              "17:30"
+            ]
+          ]
+        },
+        "last_entry": "17:00"
+      },
+      "notes": "顺德作为本项目候选城市标签，行政上属佛山市顺德区。优惠按个人资格判断，不默认给全部成员。官网同时列8:30首个预约时段，保守采用明确开放时间9:00。"
+    },
+    {
+      "id": "sd-daliang-station",
+      "name": "大良钟楼站E口",
+      "city": "顺德",
+      "address": "佛山市顺德区大良钟楼地铁站E口",
+      "sources": [
+        {
+          "url": "https://www.sdqinghuiyuan.cn/list/foldId/24/tid/26.html",
+          "checked_on": "2026-11-12",
+          "note": "馆方交通指引：佛山地铁3号线大良钟楼站E口，沿清晖路约450米到清晖园。"
+        }
+      ],
+      "category": "transport",
+      "notes": "仅作为交通锚点，首末班车时间及地铁票价未知。"
+    },
+    {
+      "id": "sd-beijiao-park-station",
+      "name": "北滘公园站",
+      "city": "顺德",
+      "address": "佛山市顺德区北滘公园地铁站",
+      "sources": [
+        {
+          "url": "https://www.sdqinghuiyuan.cn/list/foldId/24/tid/26.html",
+          "checked_on": "2026-11-12",
+          "note": "馆方指引：广州地铁7号线到北滘公园，换乘佛山地铁3号线至大良钟楼。"
+        }
+      ],
+      "category": "transport",
+      "notes": "仅作为换乘锚点，首末班车和换乘耗时未知。"
+    }
+  ],
+  "routes": [
+    {
+      "from_poi_id": "sd-daliang-station",
+      "to_poi_id": "sd-qinghui-garden",
+      "mode": "walking",
+      "duration_minutes": 8,
+      "walking_minutes": 8,
+      "distance_meters": 450,
+      "cost_cny": 0,
+      "quality": "estimated",
+      "valid_from": "2026-11-12",
+      "valid_until": "2026-12-12",
+      "sources": [
+        {
+          "url": "https://www.sdqinghuiyuan.cn/list/foldId/24/tid/26.html",
+          "checked_on": "2026-11-12",
+          "note": "官方仅给站口到园区约450米；耗时由项目按60米/分钟向上取整估算。"
+        }
+      ],
+      "notes": "8分钟非官方实测，未含等灯、拥堵、无障碍绕行；返向沿原路仅作估算，不向Validator提供已核实交通事实。"
+    },
+    {
+      "from_poi_id": "sd-qinghui-garden",
+      "to_poi_id": "sd-daliang-station",
+      "mode": "walking",
+      "duration_minutes": 8,
+      "walking_minutes": 8,
+      "distance_meters": 450,
+      "cost_cny": 0,
+      "quality": "estimated",
+      "valid_from": "2026-11-12",
+      "valid_until": "2026-12-12",
+      "sources": [
+        {
+          "url": "https://www.sdqinghuiyuan.cn/list/foldId/24/tid/26.html",
+          "checked_on": "2026-11-12",
+          "note": "官方仅给站口到园区约450米；耗时由项目按60米/分钟向上取整估算。"
+        }
+      ],
+      "notes": "8分钟非官方实测，未含等灯、拥堵、无障碍绕行；返向沿原路仅作估算，不向Validator提供已核实交通事实。"
+    },
+    {
+      "from_poi_id": "sd-beijiao-park-station",
+      "to_poi_id": "sd-daliang-station",
+      "mode": "transit",
+      "quality": "unknown",
+      "valid_from": "2026-11-12",
+      "valid_until": "2026-12-12",
+      "sources": [
+        {
+          "url": "https://www.sdqinghuiyuan.cn/list/foldId/24/tid/26.html",
+          "checked_on": "2026-11-12",
+          "note": "馆方指引确认可搭乘佛山地铁3号线到达；未公布此区间耗时与票价。"
+        }
+      ],
+      "notes": "地铁3号线，具体班次、费用、步行及耗时待查询；未知保持null。"
+    }
+  ]
+}

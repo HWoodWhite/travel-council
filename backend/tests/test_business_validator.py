@@ -1,0 +1,83 @@
+import pytest
+from pydantic import ValidationError
+
+from app.schemas import CityStop, Member, Plan, PlanDay, PreferencePayload, TimelineNode, Trip
+from app.schemas.validation import LegFacts, PlaceFacts, ValidationFacts
+from app.validators import validate_plan
+
+
+@pytest.fixture
+def sample():
+    trip = Trip(id="t", title="测试", start_date="2099-01-01", end_date="2099-01-01",
+                start_time="09:00", end_time="18:00", days=1, status="reviewing",
+                cities=[CityStop(city="广州", theme="文化")], members=[Member(id="m", nickname="成员")])
+    plan = Plan(id="p", trip_id="t", version=1, name="测试", score=80, estimated_cost_per_member=100,
+                pace="balanced", summary="测试", days=[PlanDay(day=1, city="广州", theme="文化", nodes=[
+                    TimelineNode(id="a", poi_id="museum", type="poi", city="广州", title="博物馆", start_time="10:00", end_time="11:00", estimated_cost=50, description="参观"),
+                    TimelineNode(id="b", poi_id="park", type="poi", city="广州", title="公园", start_time="12:00", end_time="13:00", estimated_cost=50, description="参观"),
+                ])])
+    prefs = [PreferencePayload(budget=100, pace="balanced", must_visit=["museum"], walking_limit_minutes=30,
+                               available_from="2099-01-01 09:00", available_until="2099-01-01 18:00", submitted=True)]
+    facts = ValidationFacts(places={p: PlaceFacts(opening_hours={"2099-01-01": [("09:00", "17:00")]}) for p in ["museum", "park"]},
+                            legs={"a->b": LegFacts(duration_minutes=30, walking_minutes=20)},
+                            node_walking_minutes={"a": 5, "b": 5})
+    return trip, plan, prefs, facts
+
+
+def codes(sample):
+    trip, plan, prefs, facts = sample
+    return {i.code for i in validate_plan(plan, trip, prefs, facts)}
+
+
+def test_valid_full_context(sample):
+    assert codes(sample) == set()
+
+
+@pytest.mark.parametrize("time", ["oops", "24:00", "12:60", "9:00", "12:00:00"])
+def test_bad_time_returns_issue_not_exception(sample, time):
+    sample[1].days[0].nodes[0].start_time = time
+    assert "invalid_time_format" in codes(sample)
+
+
+def test_budget_must_visit_avoid_and_availability(sample):
+    prefs = sample[2][0]
+    prefs.budget, prefs.must_visit, prefs.avoid = 99, ["missing-place"], ["museum"]
+    prefs.available_until = "2099-01-01 12:30"
+    assert {"budget_exceeded", "missing_required_place", "avoided_place", "outside_member_window"} <= codes(sample)
+
+
+def test_verified_opening_hours_transfer_and_walking(sample):
+    sample[3].places["museum"].opening_hours["2099-01-01"] = []
+    sample[3].legs["a->b"] = LegFacts(duration_minutes=90, walking_minutes=40)
+    assert {"outside_opening_hours", "insufficient_transfer_time", "walking_limit_exceeded"} <= codes(sample)
+
+
+def test_missing_facts_are_warnings(sample):
+    trip, plan, prefs, _ = sample
+    issues = validate_plan(plan, trip, prefs)
+    assert {i.code for i in issues} == {"opening_hours_unverified", "transport_unverified", "walking_unverified"}
+    assert all(i.severity == "warning" for i in issues)
+
+
+def test_day_overlap_cost_and_trip_window(sample):
+    trip, plan, _, _ = sample
+    plan.days[0].day = 2
+    plan.days[0].nodes[1].start_time = "10:30"
+    plan.days[0].nodes[1].id = "a"
+    plan.days[0].nodes[0].estimated_cost = -1
+    assert {"invalid_days", "trip_days_mismatch", "schedule_overlap", "duplicate_node_id", "negative_cost", "outside_trip_window"} <= codes(sample)
+
+
+def test_nonfinite_cost_and_invalid_member_time_rejected():
+    with pytest.raises(ValidationError):
+        PreferencePayload(budget=float("inf"))
+    with pytest.raises(ValidationError):
+        PreferencePayload(available_from="2099-01-01 19:00", available_until="2099-01-01 18:00")
+    with pytest.raises(ValidationError):
+        PreferencePayload(available_from="2099-01-01T09:00+08:00")
+
+
+def test_total_must_cover_node_costs_and_cities_must_match(sample):
+    sample[1].estimated_cost_per_member = 50
+    sample[1].days[0].nodes[0].city = "深圳"
+    assert {"underestimated_cost", "city_outside_trip"} <= codes(sample)
