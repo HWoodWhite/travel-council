@@ -13,12 +13,13 @@ load_dotenv(Path(__file__).resolve().parents[1] / ".env", override=False)
 from .services.business_service import BusinessError, business_service, business_store
 from .services.trip_service import TripNotFoundError
 from .services.catalog_service import catalog_service
-from .services.b_planning_provider import build_provider
+from .services.b_planning_provider import resolve_provider
 from .routers.catalog import router as catalog_router
 from .routers.b_review import router as b_review_router
 
 business_service.facts_provider = catalog_service.facts_for_plan
-business_service.provider = build_provider()
+# PLANNING_PROVIDER: mock (C regression) | b (B planner) | empty (503).
+business_service.provider = resolve_provider()
 
 
 @asynccontextmanager

@@ -2,168 +2,139 @@
 
 | 项目 | 内容 |
 |---|---|
-| 交付日期 | 2026-11-15 |
-| 集成基线 | `feat/a-data-storage` @ `bee981e`（已含 C `8f1e804` 与 A 全部实现） |
-| 本轮范围 | 第一批：Q1 只做 Provider；Q2 Review Agent 可调用类；Q3 httpx + DeepSeek；Q4 允许确定性本地 Provider；Q5 按 `A_INTEGRATION` 第 3 节接入供数；Q6 按分工方案第 5 章验收并在线跑通；D1 方案③；D3 沿用 BackgroundTasks；D4 方案①；D5 不做结构化约束变更；Q7 补样例；Q8 人均 CNY + A 目录 ID；Q9 不新增测试库。第二批追加：落地 `main.py` 注册、legs 二次供数（revision 递增）、Review Agent 只读业务 HTTP 端点、建 `feat/b-ai-planning` 并提交；候选 ID 跨轮映射本轮不做 |
+| 交付日期 | 2026-11-16（第三批：按 C 的 A+B+C 联调反馈调整） |
+| 集成基线 | `feat/b-ai-planning`，基于 `feat/a-data-storage` @ `bee981e`（含 C `8f1e804` 与 A 全部实现） |
+| 本轮确认方向 | 方向 1A 统一 `PLANNING_PROVIDER` 三态；方向 2A 不改费用字段契约、用 warnings 表达「待核实」；方向 3① 待核实草案可进最终确认但须展示并二次确认；方向 4 一并修多城市、需求字段、澄清闭环、费用语义；方向 5（tzdata）暂不处理 |
 | 新增依赖 | 无（`httpx`、`python-dotenv` 已在 `backend/requirements.txt`） |
-| 验证状态 | 后端 127 passed；离线与真实在线 smoke 均 `ok: true`；A 离线检查 6 项 / 4 项通过；前端类型检查与小程序构建通过；OpenAPI 含 3 个 review 端点 |
+| 验证状态 | 后端 136 passed；离线与真实在线 smoke 均 `ok: true`；三态装配与多城市/费用/闭环用例通过；前端类型检查通过 |
 
-## 1. 本轮改动的文件
+## 1. 改动文件
 
 | 路径 | 变化 | 职责 |
 |---|---|---|
-| `backend/app/services/b_llm_client.py` | 新增 | `DeepSeekClient`（httpx、JSON 输出、有界超时）、`PlannerError` |
-| `backend/app/services/b_planning_provider.py` | 新增 | `BPlanningProvider`（generate / repair / interpret）、`DeterministicPlanner`、`DeepSeekPlanner`、`build_provider()`、A 供数接入与 legs 二次取证 |
-| `backend/app/routers/b_review.py` | 新增 | 3 个只读 Review Agent 端点，复用 C 的权限检查 |
-| `backend/app/main.py` | 修改 | 仅两处：注册 `business_service.provider`、挂载 `b_review_router` |
-| `backend/app/agents/review_agent.py` | 修改 | 保留旧 `explain` / `summarize_feedback`，新增 `explain_plan`、`merge_feedback`、`interpret_consensus` |
-| `backend/app/services/workflow_service.py` | 修改 | 仅加 deprecated 说明，行为未改（D1 方案③） |
-| `backend/tests/test_b_provider.py` | 新增 | 11 个用例，全部离线、不依赖 Key |
-| `backend/tests/test_b_review_api.py` | 新增 | 7 个端点用例（鉴权、权限透传、追溯、边界） |
-| `contracts/examples/b-planning-result.json` | 新增 | B 生成结果样例（完整 Plan） |
-| `contracts/examples/b-decision-questions.json` | 新增 | B 待决策问题样例 |
-| `scripts/check_b.py` | 新增 | 独立 smoke，支持 `--online` 与 C 的内部修复循环 |
-| `docs/B_DELIVERY.md` | 新增 | 本文 |
-| `backend/.env` | 修改（gitignore） | 模型 Key 与 B 配置，**不入库** |
+| `backend/app/services/b_planning_provider.py` | 修改 | Provider 三态入口 `resolve_provider()`、多城市取景点、需求字段补齐、确认结果映射、费用待核实语义、数据问题分级 |
+| `backend/app/main.py` | 修改 | `business_service.provider = resolve_provider()`、挂载 `b_review_router` |
+| `backend/app/services/business_service.py` | 修改 | 仅底部一行：不再单独判断 `PLANNING_PROVIDER=mock`，装配统一交给 `main.py` |
+| `backend/.env.example` | 修改 | 更新切换规则与 `B_PLANNER_BACKEND` 说明 |
+| `backend/app/routers/b_review.py` | 新增（第二批） | 3 个只读 Review 端点，复用 C 的权限检查 |
+| `backend/app/services/b_llm_client.py` | 新增（第一批） | DeepSeek httpx 客户端、`PlannerError` |
+| `backend/app/agents/review_agent.py` | 修改（第一批） | 解释、反馈合并、结论解读三个能力 |
+| `backend/tests/test_b_provider.py` / `test_b_review_api.py` | 修改 / 新增 | 20 + 7 个用例 |
+| `docs/B_DELIVERY.md` | 修改 | 本文 |
+| `backend/.env` | 修改（gitignore） | Key 与本地配置，**不入库** |
 
-## 2. 明确未改动的文件
+## 2. 未改动的文件
 
-`business_service.py`、`planning_port.py`、C 的 `routers/`（除新增 B 自有文件外）、`schemas/`、`validators/`、`repositories/`、`requirements.txt`、`.env.example`、`miniapp/`。即：没有改 C/A 的执行器、契约或数据结构，没有依赖引入。`main.py` 只增加了注册与路由挂载两处装配，未改其既有逻辑。
+`planning_port.py`、`schemas/`、`validators/`、C 的 `routers/`（除 B 自有文件）、`repositories/`、`requirements.txt`、`miniapp/`。**没有改数据结构、Validator 或 C 的最终确认逻辑**——方向 3① 中的「确认页展示待核实项 + 二次确认」属 C/D 的实现，B 只提供可识别的 warnings（见第 6 节）。
 
-## 3. 配置
+## 3. 配置与切换规则（方向 1A）
 
-| 变量 | 默认 | 说明 |
+| 变量 | 取值 | 效果 |
 |---|---|---|
-| `DEEPSEEK_API_KEY` | 空 | 模型密钥，**只写在 `backend/.env`**（已 gitignore），不进代码/文档/样例/提交 |
-| `DEEPSEEK_BASE_URL` | `https://api.deepseek.com` | 官方 OpenAI 格式地址 |
-| `DEEPSEEK_MODEL` | `deepseek-flash` | 官方文档当前模型名 |
-| `B_LLM_TIMEOUT_SECONDS` | `45` | 单次模型调用读超时，连接超时固定 5 秒；C 的任务上限 180 秒内还需容纳最多两次 repair |
-| `B_PLANNER_BACKEND` | `deterministic` | `deterministic` 可复现离线；`deepseek` 真实模型，缺 Key 时明确报错不静默回退 |
+| `PLANNING_PROVIDER` | `mock` | C 原来的 `LegacyMockProvider`，用于单独回归 C 业务流程 |
+| | `b` | B 规划器，内部再由 `B_PLANNER_BACKEND` 选择 |
+| | 留空 / 其它 | `provider=None`，真实规划返回 503 `planner_unavailable` |
+| `B_PLANNER_BACKEND` | `deterministic` | 离线可复现，建议 A+B+C 联调先用这个 |
+| | `deepseek` | 真实模型，需 `DEEPSEEK_API_KEY` |
+| `DEEPSEEK_API_KEY` / `DEEPSEEK_BASE_URL` / `DEEPSEEK_MODEL` / `B_LLM_TIMEOUT_SECONDS` | — | Key 只写 `backend/.env`（已 gitignore），不进代码/文档/样例/提交 |
 
-`build_provider(backend=None, bind_run=True)`：`bind_run=True`（正式任务）走 A 的 `prepare_for_run`，要求 `PlanningInput.run_id` 且 C 已创建任务快照；`bind_run=False` 走 A 的 `prepare()`，用于独立预览与 smoke。`main.py` 注册后默认使用 `.env` 的 `B_PLANNER_BACKEND`（当前 `deterministic`），改成 `deepseek` 即启用真实模型；真实规划不再返回 503。
+`build_provider(backend=None, bind_run=True)`：`bind_run=True` 走 A 的 `prepare_for_run`（需 `run_id` 与 C 的任务快照），`False` 走 `prepare()`（独立预览与 smoke）。`resolve_provider(mode=None)` 是纯函数，可直接测试三态，不需要 reload `main.py`。
 
-## 4. 运行与调用样例
+当前本机 `.env` 为 `PLANNING_PROVIDER=b` + `B_PLANNER_BACKEND=deepseek`；C 联调时把后者改成 `deterministic` 即可，改完需**重启后端**（`.env` 变化不触发 `--reload`）。
+
+## 4. 运行
 
 ```bash
-# 离线、可复现
-backend/.venv/bin/python scripts/check_b.py
-
-# 真实 DeepSeek 调用（读取 backend/.env 的 Key）
-backend/.venv/bin/python scripts/check_b.py --online
-
-# B 的测试
-backend/.venv/bin/python -m pytest backend/tests/test_b_provider.py -q
+backend/.venv/bin/python -m pytest backend/tests -q
+backend/.venv/bin/python scripts/check_b.py            # 离线
+backend/.venv/bin/python scripts/check_b.py --online   # 真实 DeepSeek
 ```
 
-```python
-from app.services.b_planning_provider import build_provider
-from app.services.business_service import business_service
+`scripts/check_b.py` 在进程内独立装配、不导入 `app.main`；正式服务由 `main.py` 装配。
 
-# 以下两行是「注册改动清单」，本轮未落地，等与 C 确认后执行
-business_service.provider = build_provider()          # 默认 deterministic
-business_service.provider = build_provider("deepseek")  # 真实模型
-```
-
-`scripts/check_b.py` 仍在进程内独立装配、不导入 `app.main`，用于离线/在线预览；正式服务由 `main.py` 装配（第 5 节）。
-
-## 5. 已落地的装配（第二批确认）
-
-按 `C_BACKEND_HANDOFF.md` 第 4 节，`backend/app/main.py` 现在包含：
+## 5. 装配（方向 1A）
 
 ```python
-from .services.b_planning_provider import build_provider
+# backend/app/main.py
+from .services.b_planning_provider import resolve_provider
 from .routers.b_review import router as b_review_router
 
 business_service.facts_provider = catalog_service.facts_for_plan   # A 原有
-business_service.provider = build_provider()                       # B 新增
-app.include_router(b_review_router)                                # B 新增
+business_service.provider = resolve_provider()                     # 三态统一
+app.include_router(b_review_router)
 ```
 
-只增加注册与路由挂载，未改 A 的 `facts_provider` 装配和任何既有逻辑。`business_service.provider` 不再是 `None`，因此真实规划不再返回 503 `planner_unavailable`；默认走确定性 Provider，切 `.env` 的 `B_PLANNER_BACKEND=deepseek` 启用真实模型。合并前仍建议把这个改动与 C 同步一次（`main.py` 是 A/C 共改文件）。
+`business_service.py` 底部改为 `BusinessService(business_store)`，不再读环境变量。`main.py` 是 A/C 共改文件，合并前请与 C 同步。
 
-## 6. 与 A 供数的接入约定（Q5 / Q8）
+## 6. 与 A 供数、费用与数据问题的约定
 
-- 地点来自 `CatalogRepository.list_pois()` 的真实目录条目，`poi_id` 只用 A 的稳定 ID；`_finalize()` 会拒绝任何非目录 ID，并把节点标题规范化为目录真名（C 的 Validator 按「完整标题或 POI ID」精确匹配 `must_visit`）。
-- **显式 `selected_poi_id`**：随仓库交付的离线目录 5354 条**全部没有坐标**，而 A 的 `resolve()` 自动选定要求坐标，因此 B 在唯一精确名称时直接显式选择；多候选时不选择，让 A 返回 `ambiguous`，B 转成 `DecisionQuestion`（选项 2–6 条，措辞不含成员原始需求）。
-- `required_fields=[]`：按本轮确认的方案①，只把业务硬约束列为必需；A 的缺失/阻塞项**全部写入 `Plan.warnings`** 保留问题归属，绝不编造坐标、营业时间、票价或交通值。C 的 Validator 对缺营业/交通仍会报 warning 并展示。
-- **legs 二次供数（第二批确认）**：第一次 `revision=1` 只带 places（显式 `selected_poi_id`、无 legs）；解析成功后第二次 `revision=2` 带同样的 places 和相邻有向路段（`zip(keys, keys[1:])`，≤30 条 `transit`），不做无界两两查询。两次 `request_hash` 不同，A 分别保存证据包，不会互相覆盖。路段结果（status / duration / walking）进模型输入；离线缺路线时 A 返回 `offline_route_missing`，B 按方案①继续生成，并把该**阻塞项**标为「供数阻塞项」写入 `Plan.warnings`（`_warnings` 先按 blocking 排序再去重再截断，避免被重复的地点提示挤出）。
-- 幂等与证据由 A 的 `(trip_id, run_id, request_hash)` 保证；B 不写库、不发布版本、不改 Trip 状态。
-- 费用统一「人均 CNY」，`estimated_cost_per_member` 不小于节点费用之和。
+- **多城市（修 B2）**：`_build_request()` 遍历 `trip.cities` 分别取目录 POI，`PlaceQuery.city` 用各自城市；`_compose()` 按 `CityStop.day_start/day_end`（或顺序）决定每天城市，节点 `city` 与该地点目录城市一致，不再按天轮换标签导致「广州景点标成佛山」。
+- **需求字段（修 B3）**：`_constraints()` 补齐 `member_availability`、`dietary_restrictions`、`interests`，连同原有 budget / pace / must_visit / avoid / walking_limit / 文字备注；`generate()` 与 `repair()` 都传这些字段，且 `repair()` 额外带 `feedback` / `decisions` / `previous_plan`。
+- **澄清闭环（修 B4）**：`DecisionQuestion.options` 末尾带 `〔目录ID:xxx〕` 标记；发起人确认后，B 从 `context.decisions` 的 `content` 提取该 ID 并写入下一轮的 `selected_poi_id`，不会重复返回同一个澄清问题。若结论里没有标记，按首个候选继续，避免卡死。**这是 B 侧约定，未改 C 的 schema；请 C/D 在提交群聊结论时把选中选项的文字带上**。
+- **费用语义（方向 2A）**：`null`=价格未知、`0`=已确认免费。因 `TimelineNode.estimated_cost` 仍是 `float`，未知只能落 0，但 B 会在 warnings 写 `待核实｜费用待核实：N 个节点无价格依据，已知费用合计 X CNY；不能据此判断整趟行程未超预算`，并在 summary 同样标注；B **不**给出「未超预算」的肯定结论。C 的 Validator 结论口径由其自行调整（本次未改 validators）。
+- **待核实草案（方向 3①）**：所有「未核实」类 warning 统一前缀 `待核实｜`（`missing_field` / `offline_route_missing` / `transport_estimate` / 入口未核实 / 费用待核实）。C/D 可按此前缀筛选，在确认页强制展示并二次确认；B 不阻止草稿进入确认流程。
+- **数据问题分级**：`ambiguous` → 返回 `DecisionQuestion` 等发起人选择；`place_closed` / `no_reliable_match` / `no_route` → B 先排除该地点重新取证一次，仍失败则抛 `PlannerError`（C 置 `failed`）；`network_error` / 配额 / 预算类 → 直接 `PlannerError`；其余缺失项 → 待核实草案继续生成。
+- **legs 二次供数**：第一次 `revision=1` 只带 places，第二次 `revision=2` 带相同 places 与相邻有向路段（≤30 条 `transit`），A 按 `request_hash` 分别存证据包。
+- `poi_id` 只取 A 目录 ID，`_finalize()` 拒绝非目录 ID 并把标题规范化为目录真名；费用统一人均 CNY；B 不写库、不改 Trip 状态、不发布版本。
 
-## 7. 异常与边界策略（D4 方案①）
+## 7. 异常与边界
 
 | 情况 | B 的行为 | C 的结果 |
 |---|---|---|
-| 连接失败 / 超时 / HTTP 非 200 | `PlannerError("模型服务连接失败" / "模型服务返回 HTTP …")` | `execute_run` 置 `failed` |
-| 返回非 JSON / 顶层非对象 / 结构不符 Plan | `PlannerError("模型返回格式错误" / "模型输出不符合 Plan 结构")` | `failed` |
-| 非目录 `poi_id` | `PlannerError` | `failed` |
-| A 返回 `unavailable` 且无可靠地点 / 缺 `run_id` | `PlannerError` | `failed` |
-| A 返回 `needs_data` 但仍有已解析地点 | 继续生成，缺失项进 warnings | 正常进入 Validator |
-| `needs_clarification` 且 V1 之前 | 返回 `list[DecisionQuestion]` | `waiting_for_organizer` |
-| `interpret` 结果为空或 >4000 字符 | `PlannerError` | `failed` |
+| 连接失败 / 超时 / HTTP 非 200 / 返回非 JSON / 结构不符 Plan | `PlannerError` | `execute_run` 置 `failed` |
+| 供数服务错误（网络、配额、时间预算） | `PlannerError("供数服务失败：…")` | `failed` |
+| 硬阻塞（关闭 / 查不到地点 / 无法到达） | 替换地点重试一次，仍失败则 `PlannerError` | `failed` |
+| 缺营业/票价/交通等事实 | 带 `待核实｜` 前缀的草案 | 正常进入 Validator |
+| `needs_clarification` 且 V1 之前 | `list[DecisionQuestion]` | `waiting_for_organizer` |
+| 无可靠地点 / 缺 `run_id` / 解读越界 | `PlannerError` | `failed` |
 
-B **不重试、不自行记录状态、不绕过 C 的统一入口**；最多两次内部修复由 C 的 `execute_run` 调用 `repair()` 完成，不增加对外版本号。
+B 不重试模型调用、不自行记录状态；最多两次内部修复由 C 调用 `repair()` 完成，不增加对外版本号。
 
-## 8. Review Agent（Q2：可调用类，不接 HTTP）
+## 8. Review Agent 与 HTTP 端点
 
-| 方法 | 输出 |
-|---|---|
-| `explain_plan(plan)` | 按天汇总节点数、时间范围、人均费用、warnings |
-| `merge_feedback(records)` | 结构化修改项，保留 `source_user_id` / `source_version` / `source_node_id` / `original_text`，可追溯到原始意见 |
-| `interpret_consensus(question, content)` | ≤4000 字符的可共享解读，明确「未自动修改硬约束」 |
-| `explain` / `summarize_feedback` | 旧方法保留，兼容旧骨架 |
-
-### HTTP 端点（第二批确认：只读业务端点）
-
-`backend/app/routers/b_review.py`，在 `main.py` 挂载，全部用 `Depends(get_current_user)`，且**复用 C 的 BusinessService 权限检查**：
+`explain_plan` / `merge_feedback`（保留 `source_user_id`、`original_text` 可追溯）/ `interpret_consensus`，另有 3 个只读端点，全部 `Depends(get_current_user)` 并复用 C 的权限检查：
 
 | 方法与路径 | 权限来源 | 返回 |
 |---|---|---|
-| `GET /api/trips/{trip_id}/review/plan?version=` | `business_service.get_plan`（成员检查） | `explain_plan(plan)` 的按天结构化解释 |
-| `GET /api/trips/{trip_id}/review/feedback?version=` | `business_service.get_feedback`（发起人且须先提交自己反馈） | `change_items`（含 `source_user_id` / `original_text`）、`pending_member_ids` |
-| `POST /api/trips/{trip_id}/review/interpret` | `business_service.get_decisions`（发起人检查） | `interpretation` 纯文本，≤4000 字符 |
+| `GET /api/trips/{trip_id}/review/plan?version=` | `get_plan`（成员） | 按天结构化解释 |
+| `GET /api/trips/{trip_id}/review/feedback?version=` | `get_feedback`（发起人且须先提交自己反馈） | `change_items`、`pending_member_ids` |
+| `POST /api/trips/{trip_id}/review/interpret` | `get_decisions`（发起人） | `interpretation`，≤4000 字符 |
 
-反馈端点返回的原始意见只对**已通过 C 权限检查的发起人**可见，不扩大访问范围；`interpret` 不写任何业务状态（C 的 `submit_consensus` 流程不受影响）。请求模型 `InterpretationRequest` 定义在 B 自己的 router 文件里，未改 C 的 `schemas/`。B 也不会把成员原始需求放进 `DecisionQuestion`。
+原始意见只对已授权发起人可见；`review/interpret` 不写状态、不替代 `submit_consensus`。
 
 ## 9. 样例
 
-- `contracts/examples/b-planning-result.json`：完整 Plan，`poi_id` 为 `gz-*`，费用人均 CNY，附 warnings。
+- `contracts/examples/b-planning-result.json`：完整 Plan，`poi_id` 为目录 ID，费用人均 CNY。
 - `contracts/examples/b-decision-questions.json`：地点歧义时的待决策问题（3 个选项）。
 
-## 10. 验收记录（2026-11-15，macOS / Python 3.13.12）
+## 10. 验收记录（2026-11-16）
 
 | 检查 | 结果 |
 |---|---|
-| `pytest backend/tests -q` | **127 passed, 1 warning**（原 109 + B 11 + 端点 7） |
-| `pytest backend/tests/test_b_provider.py -q` | 11 passed |
+| `pytest backend/tests -q` | **136 passed, 1 warning**（原 109 + B 20 + 端点 7） |
+| `pytest backend/tests/test_b_provider.py -q` | 20 passed（含多城市、费用待核实、确认闭环、硬阻塞、服务错误、三态切换） |
 | `pytest backend/tests/test_b_review_api.py -q` | 7 passed |
-| `scripts/check_b.py`（离线） | `ok: true`，2 天、3 个目录 POI、Validator 0 error；warnings 含「供数阻塞项：离线目录中没有当前条件的有效路线」 |
-| `scripts/check_b.py --online` | `ok: true`，真实 DeepSeek 返回完整 Plan，`internal_repairs: 0`，Validator 0 error |
-| 装配 / OpenAPI | `business_service.provider = b-deterministic`；`facts_provider` 保留；3 个 review 路径出现在 `/openapi.json` |
-| 二次供数探针 | `revision 1→2`、`legs 0→2`、2 条 `LegResult(unavailable)`、2 个 `offline_route_missing` |
-| `scripts/check_a.py` | `ok: true` |
-| `scripts/check_planning_data.py` | `ok: true`，4/4 检查，联网请求 0 次 |
-| `npm run type-check` / `npm run build:mp-weixin` | 通过 |
-| Key 安全 | 仅 `backend/.env` 命中；`git grep` 在 tracked 文件中无结果 |
-
-分工方案第 5 章验收对照：模型配置说明（第 3 节）、Agent 与编排调用样例（第 4 节 + `contracts/examples`）、测试（第 10 节）齐备；「修改成员需求后结果体现变化」由 `test_changed_preferences_change_the_result` 覆盖；「输出符合 Plan 结构」「格式错误和服务失败均能结束为可查询状态」由 `test_malformed_model_output_is_explicit_error`、`test_deepseek_client_reports_connection_and_format_errors` 与 C 的统一 `failed` 兜底覆盖。
+| 三态装配 | `mock→mock-template`、`b→b-deepseek`、空→`None` |
+| 离线 smoke | `ok: true`，Validator 0 error；warnings 含 `待核实｜费用待核实：…不能据此判断整趟行程未超预算` |
+| 在线 smoke | `ok: true`，真实 DeepSeek 返回完整 Plan，Validator 0 error |
+| 前端 `npm run type-check` | 通过 |
+| Key 安全 | 仅 `backend/.env`；tracked 文件 `git grep` 无命中 |
+| `check_a.py` / `check_planning_data.py`（上一批） | `ok: true` / 4 项通过 |
 
 ## 11. 已知限制与未解决问题
 
-1. **候选 ID 未跨轮持久化（第二批确认：本轮不做）**：发起人确认歧义后，新一轮 `run_id` 不同；B 靠「重建同一目录查询 + `context.decisions` 文本」重新显式选择。若出现同名多候选，仍需人工确认；严格的选项→ID 映射需 A/B/C 新增结构化契约（接口变更，须先决策）。
-2. **文本解读不撤销硬约束**（D5①）：协商结论不会提高预算或取消必去地点；C 会继续按原始硬约束校验。
-3. **默认 `facts_provider` 只读本地目录**，不自动消费 `PlanningDataBundle`；`estimated` 路线不算 `verified` 严格交通事实。带 run 上下文的事实适配仍需 A/B/C 约定。
-4. **执行器沿用 FastAPI BackgroundTasks**（D3①）：单进程、180 秒、重启后任务标失败、重试须用新 `request_id`。
-5. Review Agent 已接 3 个**只读** HTTP 端点，但没有写状态端点；`review/interpret` 不替代 C 的 `submit_consensus` 流程。
-6. 离线目录无坐标、多数无营业/票价，且没有有效路线缓存，因此二次供数必然产生 `offline_route_missing` 阻塞项（已作为 warning 透出）；真实 POI/交通需按 `A_MAP_SETUP.md` 配高德 Web 服务 Key（当前未配置）。
-7. `scripts/check_planning_data.py` 的独立验收库 `.cache/a-planning-check.db` 使用固定 openid，重复运行会触发 `UNIQUE constraint failed: users.openid`；本次将旧库改名为 `.cache/a-planning-check.db.bak-20261115` 后通过。这属 A 脚本的重跑问题，未改 A 代码。
-8. `miniapp/src/manifest.json`（AppID）仍是未提交改动，**未包含在本批提交中**。
-9. `main.py` 是 A/C 共改文件，合并前建议与 C 同步注册与路由挂载两处改动。
+1. **确认页展示与二次确认不在 B 范围**：B 只提供 `待核实｜` 前缀 warnings；需 C 改最终确认逻辑、D 改确认页（C 已表示会在规则确定后配合）。
+2. **C 的 Validator 结论口径未改**：`budget_exceeded` 仍按现有逻辑判断；「存在待核实费用时不做未超预算肯定结论」需 C 调整。
+3. **选项→ID 依赖文字标记**：`DecisionQuestion.options` 里的 `〔目录ID:xxx〕` 是 B 侧约定，需 C/D 保持选项文字完整回传；若前端剥离标记，B 会退化为按首个候选继续。
+4. 文本解读不撤销硬约束；`facts_provider` 仍只读目录、不消费 `PlanningDataBundle`；执行器沿用 BackgroundTasks（单进程、180 秒、重启标失败、重试需新 `request_id`）。
+5. 离线目录无坐标、多数无票价/营业，且无有效路线缓存，二次供数必然产生 `offline_route_missing`（作为 `待核实｜` warning 透出）；真实 POI/交通需按 `A_MAP_SETUP.md` 配高德 Key。
+6. **方向 5 暂未处理**：`requirements.txt` 未补 `tzdata`，C 的 Windows 环境仍需自行 `pip install tzdata`（A 的环境初始化说明也未更新）。
+7. `miniapp/src/manifest.json`（AppID）仍是未提交改动，未包含在任何 B 提交中。
 
-## 12. 需要你验证的点
+## 12. 需要你 / C / D 验证的点
 
-1. 把 `backend/.env` 的 `B_PLANNER_BACKEND` 改为 `deepseek` 后，用**正式服务**（不是 smoke 脚本）走一遍 `planning-runs` → 轮询 → `revise`，确认注册后的真实任务链路（会走 C 的任务快照与 `prepare_for_run`）。
-2. 在 Swagger / 小程序里试 3 个 review 端点，确认「发起人先提交自己反馈才能看全员反馈」的权限行为与返回字段满足 D 的页面需求。
-3. 确认 `required_fields=[]` + 阻塞项作为 warning 透出的边界符合产品预期（分工方案第 9 章要求区分「关键约束不满足 / 偏好未满足 / 关键数据不足」）。
-4. 确认二次供数在离线目录必然产生 `offline_route_missing` 阻塞项是否可接受；若要真实交通证据，需配高德 Key 并允许 `allow_online`（会消耗 A 的请求预算）。
-5. 与 C 同步 `main.py` 的两处装配改动，确认没有与其他人的改动冲突。
+1. C 按 `PLANNING_PROVIDER=b` + `B_PLANNER_BACKEND=deterministic` 跑 A+B+C 多人联调，再切 `deepseek` 测真实规划；`PLANNING_PROVIDER=mock` 单独回归 C 业务流程。
+2. C 确认第 6 节的分级、费用 warning 口径与选项标记约定；确认后调整 Validator 与最终确认逻辑。
+3. D 确认确认页能按 `待核实｜` 前缀展示待核实项并提供二次确认，且提交群聊结论时保留选项文字。
+4. 确认「待核实草案进入最终确认」在课程演示中的具体交互（谁看到提示、二次确认如何记录）。
+5. Windows 联调前由 A 或 C 决定 `tzdata` 的处理（方向 5 暂缓）。
