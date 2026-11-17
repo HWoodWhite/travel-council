@@ -20,9 +20,14 @@ function harness(options = {}) {
       manual_revision: scope.manualRevision, confirmation: null, confirmation_applies_to_original: scope.manualRevision > 0 },
     mine: feedback('u1', { plan_id: scope.planId, version: scope.version }),
     overview: { version: scope.version, feedback: [feedback('u1', { plan_id: scope.planId, version: scope.version }), feedback('u2', { plan_id: scope.planId, version: scope.version })], pending_member_ids: [] },
+    preview: { plan_id: scope.planId, manual_revision: scope.manualRevision, warnings: [],
+      requires_warning_acknowledgement: false, warnings_token: 'preview-0', cost_status: 'not_assessed',
+      budget_status: 'not_assessed', cost_warnings: [] },
   }
   function save(command) {
-    const saved = record(command.direct_lock, { plan_id: scope.planId })
+    const saved = record(command.direct_lock, { plan_id: scope.planId, manual_revision: scope.manualRevision,
+      acknowledged_warnings: command.acknowledged_warnings === true,
+      warnings_token: command.warnings_token || null, warnings: clone(server.preview.warnings) })
     server.trip.status = 'confirmed'; server.versions.confirmation = saved
     return clone(saved)
   }
@@ -34,6 +39,7 @@ function harness(options = {}) {
       async listVersions(id) { calls.push({ type: 'versions', id }); return clone(options.listVersions ? await options.listVersions(server) : server.versions) },
       async getMine(id, version) { calls.push({ type: 'mine', id, version }); return clone(options.getMine ? await options.getMine(server) : server.mine) },
       async getOverview(id, version) { calls.push({ type: 'overview', id, version }); return clone(options.getOverview ? await options.getOverview(server) : server.overview) },
+      async getConfirmationPreview(id) { calls.push({ type: 'preview', id }); return clone(options.getPreview ? await options.getPreview(server) : server.preview) },
       async confirm(id, command) { calls.push({ type: 'POST', id }); posts.push(clone(command)); return clone(options.post ? await options.post(command, server, save) : save(command)) },
     },
   })
@@ -45,7 +51,7 @@ test('normal confirmation verifies current plan and own feedback before reading 
   const saved = await h.session.confirm(false)
   assert.equal(saved.unanimous, true)
   assert.deepEqual(h.posts, [{ plan_id: 'p1', expected_manual_revision: 0, direct_lock: false }])
-  assert.deepEqual(h.calls.map(call => call.type), ['trip', 'current', 'versions', 'mine', 'overview', 'POST'])
+  assert.deepEqual(h.calls.map(call => call.type), ['trip', 'current', 'versions', 'mine', 'overview', 'preview', 'POST'])
   assert.equal(h.session.state.result.direct_lock, false)
   assert.equal(h.session.state.busy, false)
 })
@@ -111,10 +117,17 @@ test('members, removed organizers and wrong-trip responses cannot confirm or loc
 })
 
 test('generation, revision and dissolved stages cannot be confirmed', async () => {
-  for (const status of ['collecting', 'planning', 'revising', 'awaiting_decision', 'dissolved']) {
+  for (const status of ['collecting', 'planning', 'revising', 'dissolved']) {
     const h = harness(); h.server.trip.status = status; h.session.resume()
     await h.session.confirm(true, true); assert.equal(h.posts.length, 0)
   }
+})
+
+test('an organizer can stop revision discussion by explicitly locking the already published plan', async () => {
+  const h = harness(); h.server.trip.status = 'awaiting_decision'; h.session.resume()
+  const saved = await h.session.confirm(true, true)
+  assert.equal(saved.direct_lock, true)
+  assert.equal(h.posts.length, 1)
 })
 
 test('old plan identities and manual revision conflicts stop before POST', async () => {
@@ -273,5 +286,127 @@ test('demo, empty identity and invalid displayed versions never start confirmati
   for (const scope of [{ tripId: 'demo-trip' }, { userId: '' }, { planId: '' }, { version: 0 }, { version: 4 }, { manualRevision: -1 }]) {
     const h = harness({ scope }); h.session.resume(); await h.session.confirm(true, true)
     assert.equal(h.calls.length, 0)
+  }
+})
+
+function withWarnings(h) {
+  h.server.preview = { ...h.server.preview, warnings: ['票价尚未核实', '交通耗时尚未验证'],
+    requires_warning_acknowledgement: true, warnings_token: 'warnings-current',
+    cost_status: 'unverified', budget_status: 'undetermined', cost_warnings: ['票价尚未核实'] }
+  return h
+}
+
+test('warning preview is shown in full and only the explicitly accepted current token is posted', async () => {
+  const h = withWarnings(harness()); h.session.resume(); const displayed = []
+  const saved = await h.session.confirm(false, false, async preview => {
+    displayed.push(clone(preview))
+    assert.equal(h.posts.length, 0, 'acceptance precedes the command')
+    return true
+  })
+  assert.deepEqual(displayed, [h.server.preview])
+  assert.deepEqual(h.posts, [{ plan_id: 'p1', expected_manual_revision: 0, direct_lock: false,
+    acknowledged_warnings: true, warnings_token: 'warnings-current' }])
+  assert.equal(saved.acknowledged_warnings, true)
+  assert.deepEqual(saved.warnings, h.server.preview.warnings)
+  assert.equal(h.calls.filter(call => call.type === 'preview').length, 2)
+})
+
+test('warning cancellation and missing review UI never send a confirmation', async () => {
+  const h = withWarnings(harness()); h.session.resume()
+  assert.equal(await h.session.confirm(false), null)
+  assert.match(h.session.state.error, /明确接受/)
+  assert.equal(h.posts.length, 0)
+  assert.equal(await h.session.confirm(false, false, async () => false), null)
+  assert.equal(h.session.state.error, '')
+  assert.equal(h.session.state.busy, false)
+  assert.equal(h.posts.length, 0)
+})
+
+test('direct locking needs separate mode acknowledgement and warning acceptance', async () => {
+  const h = withWarnings(harness()); h.server.mine = null; h.session.resume()
+  assert.equal(await h.session.confirm(true, true, async () => false), null)
+  assert.equal(h.posts.length, 0)
+  const saved = await h.session.confirm(true, true, async () => true)
+  assert.equal(saved.direct_lock, true)
+  assert.equal(saved.acknowledged_warnings, true)
+  assert.deepEqual(h.posts[0], { plan_id: 'p1', expected_manual_revision: 0, direct_lock: true,
+    acknowledged: true, acknowledged_warnings: true, warnings_token: 'warnings-current' })
+  assert.equal(h.calls.some(call => call.type === 'overview'), false)
+})
+
+test('new reminders or a changed preview token require a fresh explicit review instead of automatic acceptance', async () => {
+  for (const change of [preview => { preview.warnings_token = 'new-token' },
+    preview => { preview.warnings.push('新出现的营业提醒') }]) {
+    const h = withWarnings(harness()); h.session.resume(); let reviews = 0
+    const result = await h.session.confirm(false, false, async () => { reviews++; change(h.server.preview); return true })
+    assert.equal(result, null); assert.equal(reviews, 1); assert.equal(h.posts.length, 0)
+    assert.match(h.session.state.error, /提示|提醒已更新/)
+  }
+})
+
+test('wrong-plan, wrong-revision and malformed previews never reach human approval or POST', async () => {
+  for (const change of [preview => { preview.plan_id = 'foreign' }, preview => { preview.manual_revision = 1 },
+    preview => { preview.warnings_token = '' }, preview => { preview.requires_warning_acknowledgement = false },
+    preview => { preview.warnings = [null] }]) {
+    const h = withWarnings(harness()); change(h.server.preview); h.session.resume(); let reviews = 0
+    assert.equal(await h.session.confirm(false, false, async () => { reviews++; return true }), null)
+    assert.equal(reviews, 0); assert.equal(h.posts.length, 0)
+  }
+})
+
+test('a manual revision or permission change during warning review stops the stale action', async () => {
+  for (const change of [server => { server.current.manual_revision++; server.versions.manual_revision++ },
+    server => { server.trip.organizer_id = 'u2' }, server => { server.trip.status = 'dissolved' }]) {
+    const h = withWarnings(harness()); h.session.resume()
+    assert.equal(await h.session.confirm(false, false, async () => { change(h.server); return true }), null)
+    assert.equal(h.posts.length, 0)
+  }
+})
+
+test('normal confirmation rechecks unanimous feedback after the human warning review', async () => {
+  const h = withWarnings(harness()); h.session.resume()
+  assert.equal(await h.session.confirm(false, false, async () => {
+    h.server.overview.feedback[1].decision = 'needs_changes'
+    return true
+  }), null)
+  assert.equal(h.posts.length, 0)
+  assert.match(h.session.state.error, /全员接受/)
+})
+
+test('a server-side expiry race preserves the explanation and does not retry or accept fresh warnings itself', async () => {
+  const h = withWarnings(harness({ post: () => { throw new sut.ApiError('请重新核对最新提示', {
+    statusCode: 409, code: 'warning_acknowledgement_required' }) } })); h.session.resume(); let reviews = 0
+  assert.equal(await h.session.confirm(false, false, async () => { reviews++; return true }), null)
+  assert.equal(h.posts.length, 1); assert.equal(reviews, 1)
+  assert.equal(h.session.state.error, '请重新核对最新提示')
+  h.session.resume(); assert.equal(h.posts.length, 1)
+})
+
+test('a lost successful response is recovered with the exact accepted warning snapshot and never replayed', async () => {
+  const h = withWarnings(harness({ post: (command, _server, save) => { save(command); throw new sut.ApiError('断网') } }))
+  h.session.resume()
+  const saved = await h.session.confirm(false, false, async () => true)
+  assert.equal(saved.warnings_token, 'warnings-current')
+  assert.equal(saved.acknowledged_warnings, true)
+  assert.equal(h.posts.length, 1); assert.equal(h.session.state.error, '')
+})
+
+test('an unacknowledged or different warning receipt cannot be reported as successful confirmation', async () => {
+  for (const patch of [{ acknowledged_warnings: false }, { warnings_token: 'old-token' }, { warnings: [] }, { manual_revision: 1 }]) {
+    const h = withWarnings(harness({ post: (command, server, save) => {
+      const saved = { ...save(command), ...patch }; server.versions.confirmation = saved; return saved
+    } })); h.session.resume()
+    assert.equal(await h.session.confirm(false, false, async () => true), null)
+    assert.equal(h.session.state.result, null); assert.equal(h.posts.length, 1)
+  }
+})
+
+test('hiding or disposing during warning review cannot publish a stale confirmation', async () => {
+  for (const hide of [session => { session.pause(); session.resume() }, session => session.dispose()]) {
+    const h = withWarnings(harness()); h.session.resume(); const answer = deferred(); let reviewing = false
+    const confirming = h.session.confirm(false, false, () => { reviewing = true; return answer.promise })
+    while (!reviewing) await Promise.resolve()
+    hide(h.session); answer.resolve(true); await confirming
+    assert.equal(h.posts.length, 0); assert.equal(h.session.state.result, null)
   }
 })

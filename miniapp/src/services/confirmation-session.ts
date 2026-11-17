@@ -1,4 +1,4 @@
-import type { ConfirmationRecord, VersionOverview } from '../types/business'
+import type { ConfirmationPreview, ConfirmationRecord, VersionOverview } from '../types/business'
 import type { FeedbackRecord } from '../types/feedback'
 import type { PlanResponse } from '../types/plan'
 import type { Trip } from '../types/trip'
@@ -22,13 +22,15 @@ export interface ConfirmationSessionState {
 }
 
 interface Dependencies {
-  api?: Pick<typeof planApi, 'getCurrent' | 'listVersions' | 'confirm'> & {
+  api?: Pick<typeof planApi, 'getCurrent' | 'listVersions' | 'getConfirmationPreview' | 'confirm'> & {
     getTrip: typeof tripApi.get
     getMine: typeof feedbackApi.getMine
     getOverview: typeof feedbackApi.getOverview
   }
   onChange?: (state: Readonly<ConfirmationSessionState>) => void
 }
+
+export type ReviewConfirmationWarnings = (preview: ConfirmationPreview) => Promise<boolean>
 
 const object = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 const message = (error: unknown) => error instanceof Error ? error.message : '暂时无法确认行程，请重新读取后再操作。'
@@ -50,16 +52,56 @@ export function createConfirmationSession(scope: ConfirmationScope, dependencies
       && Number.isInteger(scope.version) && scope.version >= 1 && scope.version <= 3
       && Number.isInteger(scope.manualRevision) && scope.manualRevision >= 0
   }
-  function validRecord(value: unknown, directLock: boolean): value is ConfirmationRecord {
+  function validRecord(value: unknown, directLock: boolean, reviewed?: ConfirmationPreview): value is ConfirmationRecord {
     return object(value) && value.plan_id === scope.planId && value.user_id === scope.userId
       && value.direct_lock === directLock && typeof value.unanimous === 'boolean'
       && (directLock || value.unanimous === true)
       && typeof value.confirmed_at === 'string' && Boolean(value.confirmed_at.trim())
+      && (!reviewed?.requires_warning_acknowledgement || value.manual_revision === scope.manualRevision
+        && value.acknowledged_warnings === true && value.warnings_token === reviewed.warnings_token
+        && JSON.stringify(value.warnings) === JSON.stringify(reviewed.warnings))
+  }
+  function validatePreview(value: unknown): ConfirmationPreview {
+    if (!object(value) || value.plan_id !== scope.planId || value.manual_revision !== scope.manualRevision
+      || !Array.isArray(value.warnings) || value.warnings.some(warning => typeof warning !== 'string' || !warning.trim())
+      || value.requires_warning_acknowledgement !== Boolean(value.warnings.length)
+      || typeof value.warnings_token !== 'string' || !value.warnings_token.trim()
+      || !['unverified', 'not_assessed'].includes(String(value.cost_status))
+      || !['undetermined', 'not_assessed'].includes(String(value.budget_status))
+      || !Array.isArray(value.cost_warnings) || value.cost_warnings.some(warning => typeof warning !== 'string')) {
+      throw new Error('确认提示与当前行程不一致，请重新读取后再核对。')
+    }
+    return { plan_id: value.plan_id, manual_revision: value.manual_revision,
+      warnings: [...value.warnings] as string[], requires_warning_acknowledgement: Boolean(value.warnings.length),
+      warnings_token: value.warnings_token, cost_status: value.cost_status as ConfirmationPreview['cost_status'],
+      budget_status: value.budget_status as ConfirmationPreview['budget_status'], cost_warnings: [...value.cost_warnings] as string[] }
+  }
+  function previewKey(preview: ConfirmationPreview) {
+    return JSON.stringify([preview.plan_id, preview.manual_revision, preview.warnings_token, preview.warnings,
+      preview.requires_warning_acknowledgement, preview.cost_status, preview.budget_status, preview.cost_warnings])
   }
   function validFeedback(value: unknown, userId?: string): value is FeedbackRecord {
     return object(value) && value.plan_id === scope.planId && value.version === scope.version
       && typeof value.user_id === 'string' && Boolean(value.user_id) && (!userId || value.user_id === userId)
       && (value.decision === 'accept' || value.decision === 'needs_changes')
+  }
+  async function requireUnanimity(trip: Trip, epoch: number) {
+    const own = await api.getMine(scope.tripId, scope.version)
+    if (!isCurrent(epoch)) return false
+    if (!validFeedback(own, scope.userId)) throw new Error('请先提交自己对本版行程的反馈，再确认全员意见。')
+    if (own.decision !== 'accept') throw new Error('尚未全员接受本版行程，请先处理修改意见。')
+    const overview = await api.getOverview(scope.tripId, scope.version)
+    if (!isCurrent(epoch)) return false
+    const memberIds = trip.members.map((member) => member.id)
+    const feedbackIds = Array.isArray(overview.feedback) ? overview.feedback.map((item) => item.user_id) : []
+    if (overview.version !== scope.version || !Array.isArray(overview.pending_member_ids)
+      || overview.pending_member_ids.length || !Array.isArray(overview.feedback)
+      || overview.feedback.length !== memberIds.length || new Set(feedbackIds).size !== memberIds.length
+      || new Set(memberIds).size !== memberIds.length
+      || overview.feedback.some((item) => !validFeedback(item) || item.decision !== 'accept' || !memberIds.includes(item.user_id))) {
+      throw new Error('尚未全员接受本版行程，请核对未反馈成员和修改意见。')
+    }
+    return true
   }
   function validateSnapshot(trip: Trip, current: PlanResponse, versions: VersionOverview) {
     if (trip.id !== scope.tripId || trip.organizer_id !== scope.userId
@@ -85,10 +127,10 @@ export function createConfirmationSession(scope: ConfirmationScope, dependencies
     validateSnapshot(trip, current, versions)
     return { trip, current, versions }
   }
-  async function reconcile(directLock: boolean, epoch: number): Promise<ConfirmationRecord | null> {
+  async function reconcile(directLock: boolean, epoch: number, reviewed?: ConfirmationPreview): Promise<ConfirmationRecord | null> {
     const latest = await snapshot(epoch)
     if (!latest || !isCurrent(epoch)) return null
-    if (latest.trip.status === 'confirmed' && validRecord(latest.versions.confirmation, directLock)) {
+    if (latest.trip.status === 'confirmed' && validRecord(latest.versions.confirmation, directLock, reviewed)) {
       update({ result: latest.versions.confirmation, error: '' }, epoch)
       return latest.versions.confirmation
     }
@@ -100,7 +142,7 @@ export function createConfirmationSession(scope: ConfirmationScope, dependencies
     return true
   }
 
-  function confirm(directLock: boolean, acknowledged = false): Promise<ConfirmationRecord | null> {
+  function confirm(directLock: boolean, acknowledged = false, reviewWarnings?: ReviewConfirmationWarnings): Promise<ConfirmationRecord | null> {
     if (!active || disposed) return Promise.resolve(null)
     if (operation) return operation.directLock === directLock ? operation.promise : Promise.resolve(null)
     if (!validScope()) { update({ error: '请先登录并查看真实旅行的当前行程。', result: null }, lifecycle); return Promise.resolve(null) }
@@ -113,6 +155,7 @@ export function createConfirmationSession(scope: ConfirmationScope, dependencies
     update({ busy: true, error: '', result: null }, entry.epoch)
     entry.promise = (async () => {
       let posted = false
+      let reviewed: ConfirmationPreview | undefined
       try {
         const latest = await snapshot(entry.epoch)
         if (!latest || !isCurrent(entry.epoch)) return null
@@ -121,34 +164,37 @@ export function createConfirmationSession(scope: ConfirmationScope, dependencies
           update({ result: latest.versions.confirmation }, entry.epoch)
           return latest.versions.confirmation
         }
-        if (!['reviewing', 'manual_resolution'].includes(latest.trip.status) || latest.versions.confirmation !== null) {
+        if (!['reviewing', 'manual_resolution', 'awaiting_decision'].includes(latest.trip.status) || latest.versions.confirmation !== null) {
           throw new Error('当前阶段不能确认行程，请重新读取最新状态。')
         }
-        if (!directLock) {
-          const own = await api.getMine(scope.tripId, scope.version)
-          if (!isCurrent(entry.epoch)) return null
-          if (!validFeedback(own, scope.userId)) throw new Error('请先提交自己对本版行程的反馈，再确认全员意见。')
-          if (own.decision !== 'accept') throw new Error('尚未全员接受本版行程，请先处理修改意见。')
-          const overview = await api.getOverview(scope.tripId, scope.version)
-          if (!isCurrent(entry.epoch)) return null
-          const memberIds = latest.trip.members.map((member) => member.id)
-          const feedbackIds = Array.isArray(overview.feedback) ? overview.feedback.map((item) => item.user_id) : []
-          if (overview.version !== scope.version || !Array.isArray(overview.pending_member_ids)
-            || overview.pending_member_ids.length || !Array.isArray(overview.feedback)
-            || overview.feedback.length !== memberIds.length || new Set(feedbackIds).size !== memberIds.length
-            || new Set(memberIds).size !== memberIds.length
-            || overview.feedback.some((item) => !validFeedback(item) || item.decision !== 'accept' || !memberIds.includes(item.user_id))) {
-            throw new Error('尚未全员接受本版行程，请核对未反馈成员和修改意见。')
-          }
-        }
+        if (!directLock && !await requireUnanimity(latest.trip, entry.epoch)) return null
         if (!isCurrent(entry.epoch)) return null
+        const preview = validatePreview(await api.getConfirmationPreview(scope.tripId))
+        if (!isCurrent(entry.epoch)) return null
+        if (preview.requires_warning_acknowledgement) {
+          if (!reviewWarnings) throw new Error('请先查看并明确接受当前行程的待核实提醒。')
+          const acceptedKey = previewKey(preview)
+          const accepted = await reviewWarnings({ ...preview, warnings: [...preview.warnings], cost_warnings: [...preview.cost_warnings] })
+          if (!isCurrent(entry.epoch) || accepted !== true) return null
+          const refreshed = await snapshot(entry.epoch)
+          if (!refreshed || !isCurrent(entry.epoch)) return null
+          if (!['reviewing', 'manual_resolution', 'awaiting_decision'].includes(refreshed.trip.status) || refreshed.versions.confirmation !== null) {
+            throw new Error('行程状态已变化，请重新查看确认记录。')
+          }
+          if (!directLock && !await requireUnanimity(refreshed.trip, entry.epoch)) return null
+          const latestPreview = validatePreview(await api.getConfirmationPreview(scope.tripId))
+          if (!isCurrent(entry.epoch)) return null
+          if (previewKey(latestPreview) !== acceptedKey) throw new Error('待核实提醒已更新，请重新查看并接受最新提示；本次没有提交确认。')
+          reviewed = latestPreview
+        }
         posted = true
         const saved = await api.confirm(scope.tripId, {
           plan_id: scope.planId, expected_manual_revision: scope.manualRevision,
           direct_lock: directLock, ...(directLock ? { acknowledged: true } : {}),
+          ...(reviewed ? { acknowledged_warnings: true, warnings_token: reviewed.warnings_token } : {}),
         })
         if (!isCurrent(entry.epoch)) return null
-        if (!validRecord(saved, directLock)) throw new Error('确认响应与本次操作不匹配，请核对最新确认记录。')
+        if (!validRecord(saved, directLock, reviewed)) throw new Error('确认响应与本次操作不匹配，请核对最新确认记录。')
         update({ result: saved, error: '' }, entry.epoch)
         return saved
       } catch (error) {
@@ -157,7 +203,7 @@ export function createConfirmationSession(scope: ConfirmationScope, dependencies
         const uncertain = posted && (!(error instanceof ApiError) || error.statusCode === undefined
           || error.statusCode === 408 || error.statusCode >= 500)
         if (uncertain) {
-          try { return await reconcile(directLock, entry.epoch) }
+          try { return await reconcile(directLock, entry.epoch, reviewed) }
           catch (readError) {
             if (!handleAccessError(readError, entry.epoch)) update({ error: message(readError), result: null }, entry.epoch)
           }

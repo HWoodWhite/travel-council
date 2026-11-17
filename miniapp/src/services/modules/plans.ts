@@ -1,5 +1,6 @@
 import type {
   ConfirmationRecord,
+  ConfirmationPreview,
   ConfirmPlan,
   ManualPlanUpdate,
   ManualUpdateResponse,
@@ -26,6 +27,8 @@ export const planApi = {
     request<VersionOverview>(`/api/trips/${encodeURIComponent(tripId)}/plans/versions`),
   getVersion: (tripId: string, version: number) =>
     request<PlanResponse>(`/api/trips/${encodeURIComponent(tripId)}/plans/versions/${version}`),
+  getConfirmationPreview: (tripId: string) =>
+    request<ConfirmationPreview>(`/api/trips/${encodeURIComponent(tripId)}/confirmation-preview`),
   confirm: (tripId: string, data: ConfirmPlan) =>
     request<ConfirmationRecord>(`/api/trips/${encodeURIComponent(tripId)}/confirm`, { method: 'POST', data }),
   updateCurrent: (tripId: string, data: ManualPlanUpdate) =>

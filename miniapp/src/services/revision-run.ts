@@ -1,5 +1,6 @@
 import type { RunRequest, RunView } from '../types/business'
 import { feedbackApi } from './modules/feedback'
+import { decisionApi } from './modules/decisions'
 import { planApi } from './modules/plans'
 import { tripApi } from './modules/trips'
 import { API_BASE_URL, ApiError } from './request'
@@ -18,6 +19,7 @@ interface Dependencies {
     getTrip: typeof tripApi.get
     getMine: typeof feedbackApi.getMine
     getOverview: typeof feedbackApi.getOverview
+    getDecisions: typeof decisionApi.list
   }
   storage?: { get(key: string): unknown; set(key: string, value: unknown): void; remove(key: string): void }
   onChange?: (state: Readonly<RevisionRunState>) => void
@@ -35,7 +37,7 @@ function validRun(value: unknown, tripId: string, expectedVersion?: number): val
   return record(value) && typeof value.id === 'string' && !!value.id && value.trip_id === tripId && value.kind === 'revise'
     && [2, 3].includes(Number(value.target_version)) && typeof value.target_version === 'number'
     && (expectedVersion === undefined || value.target_version === expectedVersion + 1)
-    && ['pending', 'running', 'completed', 'failed', 'cancelled'].includes(String(value.status))
+    && ['pending', 'running', 'waiting_for_organizer', 'completed', 'failed', 'cancelled'].includes(String(value.status))
     && typeof value.provider === 'string' && typeof value.retry_count === 'number'
     && Array.isArray(value.validation_issues) && value.validation_issues.every((issue) => record(issue)
       && typeof issue.code === 'string' && typeof issue.message === 'string'
@@ -48,7 +50,7 @@ const message = (error: unknown) => (error instanceof Error ? error.message : '�
 
 /** Only V2/V3 receipts and uncertain commands are persisted; feedback stays on the server. */
 export function createRevisionRunSession(scope: Scope, dependencies: Dependencies = {}) {
-  const api = dependencies.api || { ...planApi, getTrip: tripApi.get, getMine: feedbackApi.getMine, getOverview: feedbackApi.getOverview }
+  const api = dependencies.api || { ...planApi, getTrip: tripApi.get, getMine: feedbackApi.getMine, getOverview: feedbackApi.getOverview, getDecisions: decisionApi.list }
   const storage = dependencies.storage || {
     get: (key: string) => uni.getStorageSync(key),
     set: (key: string, value: unknown) => uni.setStorageSync(key, value),
@@ -167,7 +169,7 @@ export function createRevisionRunSession(scope: Scope, dependencies: Dependencie
         if (!active || disposed || visibilityRevision !== epoch) return null
         if (!ownsRecord()) return null
         if (trip.organizer_id !== scope.userId || !trip.members.some((member) => member.id === scope.userId)) throw new Error('只有本次旅行的发起人可以生成修订版本。')
-        if (trip.status !== 'reviewing') throw new Error('当前阶段不能生成修订版本，请重新读取行程。')
+        if (trip.status !== 'awaiting_decision') throw new Error('请先组织本版讨论、提交共同结论并确认解读，再继续生成。')
         if (versions.versions.length !== expectedVersion) throw new Error('行程版本已更新，请先查看并反馈新版本。')
         const current = versions.versions.find((item) => item.version === expectedVersion)
         if (!own || own.user_id !== scope.userId || own.version !== expectedVersion || own.plan_id !== current?.plan_id) throw new Error('请先提交自己对当前版本的反馈，再查看成员意见。')
@@ -176,6 +178,13 @@ export function createRevisionRunSession(scope: Scope, dependencies: Dependencie
         if (overview.version !== expectedVersion || overview.feedback.some((item) => item.version !== expectedVersion || item.plan_id !== current.plan_id)) throw new Error('成员反馈与当前版本不匹配，请重新读取。')
         if (!overview.feedback.some((item) => item.decision === 'needs_changes')) throw new Error('当前没有需要修改的反馈。')
         if (!force && overview.pending_member_ids.length) throw new Error('仍有成员未反馈，请等待或明确确认跳过后再生成。')
+        const decisions = await api.getDecisions(scope.tripId)
+        if (!active || disposed || visibilityRevision !== epoch || !ownsRecord()) return null
+        if (!Array.isArray(decisions) || !decisions.length
+          || !decisions.some((item) => item.kind === 'revision' && item.target_version === expectedVersion + 1)
+          || decisions.some((item) => item.target_version !== expectedVersion + 1 || item.status !== 'confirmed')) {
+          throw new Error('请先查看并确认本次修订的全部协商解读，旧版本结论不能用于新版本。')
+        }
         return await post({ request_id: createRequestId(), expected_version: expectedVersion as 1 | 2, force })
       } catch (error) {
         let outdated = false

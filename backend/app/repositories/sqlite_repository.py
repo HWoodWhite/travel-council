@@ -38,7 +38,10 @@ class SQLiteRepository:
         )
         if database_path != ":memory:":
             Path(database_path).parent.mkdir(parents=True, exist_ok=True)
-        self.connection = sqlite3.connect(database_path, check_same_thread=False)
+        # FastAPI shares this connection across worker threads. CPython 3.12's
+        # statement cache can return inconsistent rows under concurrent reads
+        # (python/cpython#118172); never cache statements on this shared port.
+        self.connection = sqlite3.connect(database_path, check_same_thread=False, cached_statements=0)
         self.connection.row_factory = sqlite3.Row
         self.lock = RLock()
         self.plans: Dict[str, Plan] = {}
@@ -129,16 +132,18 @@ class SQLiteRepository:
             self.save_trip(demo)
 
     def get_user_by_openid(self, openid: str) -> Optional[User]:
-        row = self.connection.execute(
-            "SELECT * FROM users WHERE openid = ?", (openid,)
-        ).fetchone()
-        return self._user_from_row(row) if row else None
+        with self.lock:
+            row = self.connection.execute(
+                "SELECT * FROM users WHERE openid = ?", (openid,)
+            ).fetchone()
+            return self._user_from_row(row) if row else None
 
     def get_user(self, user_id: str) -> Optional[User]:
-        row = self.connection.execute(
-            "SELECT * FROM users WHERE id = ?", (user_id,)
-        ).fetchone()
-        return self._user_from_row(row) if row else None
+        with self.lock:
+            row = self.connection.execute(
+                "SELECT * FROM users WHERE id = ?", (user_id,)
+            ).fetchone()
+            return self._user_from_row(row) if row else None
 
     def create_user(self, user_id: str, openid: str) -> User:
         now = _now()
@@ -175,15 +180,16 @@ class SQLiteRepository:
 
     def get_user_by_session(self, token: str) -> Optional[User]:
         token_digest = hashlib.sha256(token.encode("utf-8")).hexdigest()
-        row = self.connection.execute(
-            """
-            SELECT users.* FROM sessions
-            JOIN users ON users.id = sessions.user_id
-            WHERE sessions.token = ? AND sessions.expires_at > ?
-            """,
-            (token_digest, _now().isoformat()),
-        ).fetchone()
-        return self._user_from_row(row) if row else None
+        with self.lock:
+            row = self.connection.execute(
+                """
+                SELECT users.* FROM sessions
+                JOIN users ON users.id = sessions.user_id
+                WHERE sessions.token = ? AND sessions.expires_at > ?
+                """,
+                (token_digest, _now().isoformat()),
+            ).fetchone()
+            return self._user_from_row(row) if row else None
 
     @staticmethod
     def _user_from_row(row: sqlite3.Row) -> User:

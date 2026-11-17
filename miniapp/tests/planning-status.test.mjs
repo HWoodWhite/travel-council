@@ -5,6 +5,18 @@ import { loadApi } from './load-api.mjs'
 const sut = await loadApi()
 const now = new Date('2099-01-02T12:00:00').getTime()
 
+test('room continuation binds confirmed decisions to the next version and requires a revision discussion after V1', () => {
+  assert.equal(sut.canContinueDecisionGeneration([{ status: 'confirmed' }], 0), true)
+  assert.equal(sut.canContinueDecisionGeneration([{ status: 'confirmed', target_version: 2, kind: 'revision' }], 1), true)
+  assert.equal(sut.canContinueDecisionGeneration([{ status: 'confirmed', target_version: 3, kind: 'revision' }], 2), true)
+  for (const [decisions, base] of [[[], 0], [[{ status: 'interpreted', target_version: 2, kind: 'revision' }], 1],
+    [[{ status: 'confirmed', target_version: 1, kind: 'general' }], 1],
+    [[{ status: 'confirmed', target_version: 2, kind: 'general' }], 1],
+    [[{ status: 'confirmed', target_version: 4, kind: 'revision' }], 3]]) {
+    assert.equal(sut.canContinueDecisionGeneration(decisions, base), false)
+  }
+})
+
 function trip(overrides = {}) {
   return {
     id: 'trip-1',

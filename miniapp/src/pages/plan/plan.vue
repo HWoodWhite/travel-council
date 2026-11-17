@@ -111,7 +111,7 @@
         <view v-if="matchingRevisionRun?.validation_issues.length" class="revision-issues"><text v-for="(issue, index) in matchingRevisionRun.validation_issues" :key="`${issue.code}-${index}`">{{ issue.severity === 'error' ? '需处理：' : '待核实：' }}{{ issue.message }}</text></view>
         <button v-if="pendingRevision && trip?.status !== 'dissolved'" class="recover-revision" :loading="revisionBusy || pageAction === 'recover'" :disabled="revisionBusy || Boolean(pageAction) || Boolean(error)" @click="recoverRevision">确认上次修订提交结果</button>
       </view>
-      <button v-if="canOfferRevision" class="revise-button" :loading="revisionBusy || pageAction === 'revision'" :disabled="!canStartRevision" @click="generateRevision">{{ failedRevision ? '重新生成' : '根据反馈生成' }} V{{ activePlan.version + 1 }}</button>
+      <button v-if="canOfferRevision" class="revise-button" :loading="revisionBusy || pageAction === 'revision'" :disabled="!canStartRevision" @click="generateRevision">整理共同结论并讨论 V{{ activePlan.version + 1 }}</button>
       <view v-if="canOfferConfirmation" class="feedback-card finalization-card">
         <view class="feedback-head"><text>确定最终行程</text><text class="feedback-badge">发起人操作</text></view>
         <text v-if="confirmationError" class="action-error">{{ confirmationError }}</text>
@@ -124,6 +124,18 @@
       </view>
       <view v-if="activePlan.version >= 3 && canViewFeedback" class="version-limit">AI 版本最多到 V3。仍有修改意见时，请由发起人组织协商；本页不会生成 V4。</view>
     </template>
+    <view v-if="confirmationWarningPreview" class="warning-review-overlay">
+      <view class="warning-review-panel">
+        <text class="warning-review-title">确认前请核对待核实事项</text>
+        <text class="warning-review-note">以下是当前行程的全部提醒。接受提醒不会将尚未核实的信息变为已验证。</text>
+        <text v-if="confirmationWarningPreview.cost_status === 'unverified'" class="warning-review-note">费用信息不完整，尚不能判断整趟行程是否符合预算。</text>
+        <scroll-view class="warning-review-list" scroll-y>
+          <text v-for="(warning, index) in confirmationWarningPreview.warnings" :key="index" class="warning-review-item">{{ index + 1 }}. {{ warning }}</text>
+        </scroll-view>
+        <button class="accept-confirmation-warnings" @click="answerWarningReview(true)">接受提醒并继续</button>
+        <button class="cancel-confirmation-warnings" @click="answerWarningReview(false)">取消确认</button>
+      </view>
+    </view>
   </view>
 </template>
 
@@ -134,6 +146,7 @@ import { ApiError } from '../../services/api-error'
 import { ensureLogin } from '../../services/modules/auth'
 import { planApi } from '../../services/modules/plans'
 import { tripApi } from '../../services/modules/trips'
+import { decisionApi } from '../../services/modules/decisions'
 import { canEditConfirmedPlan, getPlanStage } from '../../services/planning-status'
 import { useFeedback } from '../../composables/useFeedback'
 import { useRevisionRun } from '../../composables/useRevisionRun'
@@ -142,7 +155,7 @@ import { validateVersionOverview, getSelectedVersionEntry, getConfirmationSummar
 import type { Plan } from '../../types/plan'
 import type { Trip } from '../../types/trip'
 import type { FeedbackDecision } from '../../types/feedback'
-import type { VersionOverview } from '../../types/business'
+import type { ConfirmationPreview, RunRequest, VersionOverview } from '../../types/business'
 
 const activePlan = ref<Plan | null>(null)
 const currentPlan = ref<Plan | null>(null)
@@ -159,6 +172,8 @@ const currentUserId = ref('')
 const manualRevision = ref(0)
 const pageAction = ref('')
 const actionMessage = ref('')
+const confirmationWarningPreview = ref<ConfirmationPreview | null>(null)
+let warningReviewAnswer: ((accepted: boolean) => void) | null = null
 const draftDecision = ref<FeedbackDecision | ''>('')
 const draftContent = ref('')
 const draftNodeId = ref('')
@@ -170,6 +185,7 @@ let lifecycle = 0
 let viewRevision = 0
 let planLoad: { epoch: number; view: number; promise: Promise<boolean> } | null = null
 let revisionSessionActive = false
+let discussionRequest: { planId: string; command: RunRequest } | null = null
 const myMember = computed(() => trip.value?.members.find((member) => member.id === currentUserId.value))
 const isOrganizer = computed(() => Boolean(myMember.value && trip.value?.organizer_id === currentUserId.value))
 const {
@@ -208,7 +224,7 @@ const canOfferManualEdit = computed(() => canEditConfirmedPlan(trip.value, curre
   historical: selectedVersion.value !== null, readReady: !loading.value && !error.value,
 }))
 const feedbackContextAllowed = computed(() => canViewFeedback.value && tripOpen.value
-  && ['reviewing', 'manual_resolution'].includes(trip.value?.status || '')
+  && ['reviewing', 'manual_resolution', 'awaiting_decision'].includes(trip.value?.status || '')
   && trip.value?.current_version === activePlan.value?.version)
 const feedbackAllowed = computed(() => feedbackContextAllowed.value && feedbackLoaded.value
   && !error.value && !refreshing.value && !feedbackRefreshing.value && !feedbackBusy.value
@@ -235,7 +251,7 @@ const allMembersAccept = computed(() => Boolean(currentOverview.value && activeP
   && trip.value.members.every((member) => currentOverview.value!.feedback.some((record) => record.user_id === member.id
     && record.plan_id === activePlan.value!.id && record.version === activePlan.value!.version && record.decision === 'accept'))))
 const canOfferConfirmation = computed(() => canViewFeedback.value && isOrganizer.value && tripOpen.value
-  && ['reviewing', 'manual_resolution'].includes(trip.value?.status || '') && Boolean(versionOverview.value)
+  && ['reviewing', 'manual_resolution', 'awaiting_decision'].includes(trip.value?.status || '') && Boolean(versionOverview.value)
   && !versionOverview.value?.confirmation && !error.value && !revisionActive.value && !pendingRevision.value)
 const canActOnConfirmation = computed(() => canOfferConfirmation.value && !pageAction.value && !refreshing.value
   && !feedbackBusy.value && !feedbackRefreshing.value && !revisionBusy.value && !revisionRefreshing.value && !confirmationBusy.value)
@@ -429,7 +445,7 @@ async function fetchPlan(showLoading: boolean, epoch: number): Promise<boolean> 
       else { revisionSessionActive = true; await resumeRevision() }
     } else { pauseRevision(); revisionSessionActive = false }
     if (!stillCurrent()) return false
-    if (isViewingCurrent.value && isOrganizer.value && tripOpen.value && ['reviewing', 'manual_resolution'].includes(trip.value?.status || '')) await resumeConfirmation()
+    if (isViewingCurrent.value && isOrganizer.value && tripOpen.value && ['reviewing', 'manual_resolution', 'awaiting_decision'].includes(trip.value?.status || '')) await resumeConfirmation()
     else pauseConfirmation()
     if (!stillCurrent()) return false
     error.value = ''
@@ -506,17 +522,28 @@ async function generateRevision() {
   try {
     if (!await refreshPlan() || !isCurrent(epoch, requestedTrip, requestedUser)) return
     if (!unchanged() || !canOfferRevision.value) { actionMessage.value = '行程或反馈状态已变化，请核对后再生成。'; return }
-    if (failedRevision.value && !await confirmAction(`重新生成 V${version + 1}？`, revisionFailureMessage.value || '上次修订没有发布新版本，确认后将重新发起。', '重新生成')) return
-    if (!isCurrent(epoch, requestedTrip, requestedUser)) return
     const missing = currentOverview.value?.pending_member_ids || []
-    if (missing.length && !await confirmAction(`还有 ${missing.length} 名成员未反馈`, '确认跳过这些成员本版的反馈，直接根据已提交意见生成新版本吗？', '继续生成')) return
+    if (missing.length && !await confirmAction(`还有 ${missing.length} 名成员未反馈`, '确认先根据已提交的反馈整理小队共同结论吗？生成新版本前仍需确认结论。', '继续讨论')) return
     if (!isCurrent(epoch, requestedTrip, requestedUser)) return
     if (!await refreshPlan() || !isCurrent(epoch, requestedTrip, requestedUser)) return
     if (!unchanged() || !canOfferRevision.value) { actionMessage.value = '行程或反馈状态已变化，本次没有发起修订。'; return }
     const latestMissing = currentOverview.value?.pending_member_ids || []
     if (latestMissing.some((id) => !missing.includes(id))) { actionMessage.value = '未反馈成员发生变化，请重新核对后再生成。'; return }
-    const accepted = await startRevision(version, latestMissing.length > 0)
-    if (accepted && isCurrent(epoch, requestedTrip, requestedUser)) await refreshPlan()
+    if (discussionRequest?.planId !== shownPlan) discussionRequest = {
+      planId: shownPlan, command: {
+        request_id: `discussion-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`,
+        expected_version: version, force: latestMissing.length > 0,
+      },
+    }
+    const decision = await decisionApi.startRevisionDiscussion(requestedTrip, discussionRequest.command)
+    if (!isCurrent(epoch, requestedTrip, requestedUser)) return
+    if (decision.kind !== 'revision' || decision.target_version !== version + 1) throw new Error('讨论与当前行程版本不匹配，请重新读取。')
+    discussionRequest = null
+    openRoom()
+  } catch (failure) {
+    if (failure instanceof ApiError && failure.statusCode && failure.statusCode >= 400
+      && failure.statusCode < 500 && failure.statusCode !== 408) discussionRequest = null
+    if (isCurrent(epoch, requestedTrip, requestedUser)) actionMessage.value = failure instanceof Error ? failure.message : '暂时无法开始讨论，请重新读取后重试。'
   } finally { if (isCurrent(epoch, requestedTrip, requestedUser)) pageAction.value = '' }
 }
 async function recoverRevision() {
@@ -539,6 +566,22 @@ function confirmationFeedbackKey() {
     pending: currentOverview.value?.pending_member_ids.slice().sort(),
   })
 }
+
+function answerWarningReview(accepted: boolean) {
+  const answer = warningReviewAnswer
+  warningReviewAnswer = null
+  confirmationWarningPreview.value = null
+  answer?.(accepted)
+}
+
+function reviewConfirmationWarnings(preview: ConfirmationPreview): Promise<boolean> {
+  answerWarningReview(false)
+  confirmationWarningPreview.value = preview
+  return new Promise(resolve => { warningReviewAnswer = resolve })
+}
+
+watch([tripId, currentUserId, currentManualRevision, () => currentPlan.value?.id,
+  () => trip.value?.status, () => trip.value?.organizer_id], () => answerWarningReview(false), { flush: 'sync' })
 
 async function finalizePlan(directLock: boolean) {
   if (!canActOnConfirmation.value || !activePlan.value || !currentPlan.value) return
@@ -565,19 +608,30 @@ async function finalizePlan(directLock: boolean) {
     if (!unchanged() || !canOfferConfirmation.value || feedbackKey !== confirmationFeedbackKey() || !directLock && !allMembersAccept.value) {
       actionMessage.value = '行程、人工修订或成员反馈已更新，本次确认未提交。请重新核对最新内容。'; return
     }
-    const record = await confirmCurrentPlan(directLock, directLock)
+    let warningReviewCancelled = false
+    const record = await confirmCurrentPlan(directLock, directLock, async preview => {
+      if (!isCurrent(epoch, requestedTrip, requestedUser) || !unchanged()) return false
+      const accepted = await reviewConfirmationWarnings(preview)
+      warningReviewCancelled = !accepted
+      return accepted && isCurrent(epoch, requestedTrip, requestedUser) && unchanged()
+    })
     if (!isCurrent(epoch, requestedTrip, requestedUser)) return
     if (record) restoreFeedback()
     actionMessage.value = record ? directLock ? '已由发起人直接锁定本版行程。' : '已确认本版为最终行程。'
-      : confirmationError.value || '本次确认尚未核实，请重新读取确认记录后再操作。'
+      : warningReviewCancelled ? '已取消本次确认，没有提交。'
+        : confirmationError.value || '本次确认尚未核实，请重新读取确认记录后再操作。'
     await refreshPlan()
-  } finally { if (isCurrent(epoch, requestedTrip, requestedUser)) pageAction.value = '' }
+  } finally {
+    answerWarningReview(false)
+    if (isCurrent(epoch, requestedTrip, requestedUser)) pageAction.value = ''
+  }
 }
 watch(() => revisionRun.value?.status, (status, previous) => {
   if (visible && status && status !== previous && ['completed', 'failed', 'cancelled'].includes(status)) void refreshPlan()
 })
 
 function stopRefreshing() {
+  answerWarningReview(false)
   visible = false
   lifecycle += 1
   pauseFeedback(); pauseRevision(); pauseConfirmation(); revisionSessionActive = false
@@ -601,6 +655,7 @@ onUnload(stopRefreshing)
 </script>
 
 <style scoped>
+.warning-review-overlay{position:fixed;inset:0;z-index:1000;display:flex;align-items:center;justify-content:center;padding:28rpx;background:rgba(15,34,23,.5)}.warning-review-panel{box-sizing:border-box;width:100%;max-width:680rpx;max-height:88vh;padding:30rpx;border-radius:32rpx;background:#fffdf6}.warning-review-title{display:block;font-size:29rpx;font-weight:800;color:#695021}.warning-review-note{display:block;margin-top:14rpx;font-size:23rpx;line-height:1.65;color:#766b54}.warning-review-list{height:42vh;margin:22rpx 0;background:#fff4db;border-radius:18rpx}.warning-review-item{display:block;padding:18rpx 20rpx;font-size:23rpx;line-height:1.7;word-break:break-word;color:#715b31}.accept-confirmation-warnings,.cancel-confirmation-warnings{margin-top:16rpx;border-radius:20rpx;font-size:25rpx}.accept-confirmation-warnings{background:#37945a;color:white}.cancel-confirmation-warnings{background:#eaf0e4;color:#50644b}
 .manual-edit{width:100%;min-height:78rpx;display:flex;align-items:center;justify-content:center;margin:22rpx 0 0;padding:18rpx 22rpx;border-radius:24rpx;font-size:24rpx;line-height:1.5;background:#20352a;color:white}.manual-edit[disabled]{opacity:.5}
 .version-card{margin-bottom:22rpx;padding:24rpx;border-radius:28rpx;background:white;box-shadow:0 10rpx 28rpx rgba(48,93,61,.06)}.version-card .feedback-head>text:first-child{font-size:25rpx}.version-tabs{display:flex;flex-wrap:wrap;gap:12rpx;margin-top:18rpx}.version-tabs button{margin:0;padding:14rpx 22rpx;border-radius:18rpx;background:#edf3e9;color:#5e7863;font-size:22rpx;line-height:1.5}.version-tabs button.selected{background:#3a965e;color:white;font-weight:800}.version-tabs button[disabled],.history-banner button[disabled],.finalization-card button[disabled]{opacity:.5}.history-banner{margin-bottom:22rpx;padding:26rpx;border-radius:28rpx;background:#fff2dc}.history-banner>text{display:block;font-size:23rpx;line-height:1.65;color:#8c6c38}.history-banner>text:first-child{font-weight:800;font-size:27rpx}.history-banner>text+text{margin-top:10rpx}.history-banner button,.final-confirm,.direct-lock{width:100%;min-height:76rpx;display:flex;align-items:center;justify-content:center;margin:20rpx 0 0;padding:16rpx 22rpx;border-radius:22rpx;background:#20352a;color:white;line-height:1.5;font-size:24rpx}.confirmation-record{background:#eaf5e5}.confirmation-record .feedback-badge{white-space:normal;text-align:center;max-width:190rpx}.confirmation-caveat{display:block;padding:20rpx;margin-top:18rpx;border-radius:20rpx;background:#fff4df;color:#8d6c37;font-size:23rpx;line-height:1.7}.finalization-card{border:2rpx solid #d7e7cc}.final-confirm{background:#36955a;font-weight:800}.direct-lock{background:#8b6844}
 .feedback-card{margin-top:26rpx;padding:28rpx;border-radius:32rpx;background:#fff;box-shadow:0 12rpx 38rpx rgba(48,93,61,.07)}.feedback-head{display:flex;align-items:flex-start;justify-content:space-between;gap:14rpx}.feedback-head>text:first-child{font-size:29rpx;line-height:1.45;font-weight:800;color:#20352a}.feedback-badge{flex-shrink:0;padding:8rpx 12rpx;border-radius:99rpx;background:#e4f2dc;color:#46734e;font-size:19rpx;line-height:1.5}.feedback-note{display:block;margin-top:16rpx;font-size:23rpx;line-height:1.65;color:#6d786f}.saved-feedback{margin-top:22rpx;padding:22rpx;border-radius:22rpx;background:#eff6e9}.saved-title{display:block;font-size:25rpx;font-weight:800;color:#39794b}.feedback-text{display:block;margin-top:10rpx;font-size:23rpx;line-height:1.7;color:#647063;white-space:pre-wrap;word-break:break-word}.decision-choice{display:grid;grid-template-columns:1fr 1fr;gap:14rpx;margin-top:24rpx}.decision-choice button{margin:0;padding:18rpx 14rpx;border-radius:22rpx;background:#edf3e9;color:#55725a;font-size:23rpx;line-height:1.5}.decision-choice button.selected{background:#3d9860;color:white;font-weight:800}.field-label{display:block;margin-top:24rpx;font-size:23rpx;color:#41664a;font-weight:750}.feedback-input{box-sizing:border-box;width:100%;min-height:160rpx;margin-top:12rpx;padding:22rpx;border:2rpx solid #dbe7d4;border-radius:22rpx;background:#fbfdf9;color:#20352a;font-size:24rpx;line-height:1.7}.input-count{display:block;margin-top:8rpx;text-align:right;font-size:19rpx;color:#8b968b}.node-picker{display:flex;align-items:center;justify-content:space-between;gap:12rpx;padding:20rpx;margin-top:12rpx;border-radius:20rpx;background:#edf3e9;color:#4c6851;font-size:23rpx;line-height:1.6}.node-picker>text{flex-shrink:0}.submit-feedback,.restore-feedback,.revise-button,.recover-revision,.draft-conflict button{width:100%;min-height:78rpx;display:flex;align-items:center;justify-content:center;margin:22rpx 0 0;padding:18rpx 22rpx;border-radius:24rpx;font-size:24rpx;line-height:1.5;background:#20352a;color:white}.restore-feedback{min-height:64rpx;background:#e7f1e1;color:#4b7253}.revise-button{margin-top:24rpx;background:#37945a;font-weight:800}.node-feedback{display:inline-flex;align-items:center;justify-content:center;width:auto;min-height:54rpx;margin:18rpx 0 0;padding:8rpx 18rpx;border-radius:16rpx;background:#e2efda;color:#3f7b4c;font-size:20rpx;line-height:1.5}.member-feedback{margin-top:20rpx;padding:22rpx;border-radius:22rpx;background:#f4f8ef}.member-feedback-head{display:flex;justify-content:space-between;align-items:center;gap:14rpx;font-size:25rpx;font-weight:750;color:#34553c}.feedback-result{flex-shrink:0;padding:7rpx 12rpx;border-radius:99rpx;background:#e1efdb;color:#38804a;font-size:20rpx}.feedback-result.needs_changes{background:#ffeddd;color:#a76f30}.pending-feedback{display:block;margin-top:20rpx;padding:18rpx;border-radius:18rpx;background:#fff5df;color:#8c713d;font-size:22rpx;line-height:1.6}.action-error,.action-message{display:block;margin-top:16rpx;font-size:23rpx;line-height:1.65;white-space:pre-wrap;word-break:break-word}.action-error{color:#ad614c}.action-message{color:#507c52}.draft-conflict{margin-top:18rpx;padding:20rpx;border-radius:20rpx;background:#fff2d9;color:#94713d;font-size:22rpx;line-height:1.65}.draft-conflict button{margin-top:14rpx;background:#ece3cf;color:#77613a;font-size:21rpx}.revision-card{background:#f0f7e9}.revision-issues{margin-top:18rpx;padding:20rpx;border-radius:20rpx;background:#fff7e5}.revision-issues text{display:block;font-size:22rpx;line-height:1.65;color:#8b6c37}.version-limit{margin-top:24rpx;padding:24rpx;border-radius:26rpx;background:#fff3df;color:#8e7040;font-size:23rpx;line-height:1.7}.feedback-card button[disabled],.revise-button[disabled],.node-feedback[disabled]{opacity:.5}

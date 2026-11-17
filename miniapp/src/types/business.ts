@@ -29,6 +29,9 @@ export interface RunView {
 export interface DecisionQuestion {
   question: string
   options: string[]
+  kind?: 'general' | 'place_selection' | 'hard_conflict' | 'revision'
+  target_version?: 1 | 2 | 3
+  option_effects?: Array<Record<string, unknown>>
 }
 
 export type DecisionStatus = 'pending' | 'interpreting' | 'interpreted' | 'confirmed'
@@ -39,12 +42,14 @@ export interface DecisionRecord extends DecisionQuestion {
   content: string | null
   interpretation: string | null
   revision: number
+  selected_option_index?: number | null
 }
 
 export interface ConsensusRequest {
   request_id: string
   expected_revision: number
   content: string
+  selected_option_index?: number | null
 }
 
 export interface ConfirmDecision {
@@ -57,6 +62,19 @@ export interface ConfirmPlan {
   expected_manual_revision?: number
   direct_lock?: boolean
   acknowledged?: boolean
+  acknowledged_warnings?: boolean
+  warnings_token?: string
+}
+
+export interface ConfirmationPreview {
+  plan_id: string
+  manual_revision: number
+  warnings: string[]
+  requires_warning_acknowledgement: boolean
+  warnings_token: string
+  cost_status: 'unverified' | 'not_assessed'
+  budget_status: 'undetermined' | 'not_assessed'
+  cost_warnings: string[]
 }
 
 export interface ConfirmationRecord {
@@ -65,6 +83,10 @@ export interface ConfirmationRecord {
   direct_lock: boolean
   unanimous: boolean
   confirmed_at: string
+  manual_revision?: number
+  acknowledged_warnings?: boolean
+  warnings?: string[]
+  warnings_token?: string | null
 }
 
 export interface VersionEntry {

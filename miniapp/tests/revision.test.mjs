@@ -12,12 +12,13 @@ const receipt = (status = 'pending', target = 2, id = 'r1', extra = {}) => ({ id
 function harness(options = {}) {
   const base = options.base || 1, records = options.records || new Map(), timers = new Map(), changes = [], calls = [], starts = []
   let counter = 0, timerId = 0
-  const trip = { id: 't1', status: 'reviewing', organizer_id: 'u1', members: [{ id: 'u1' }, { id: 'u2' }] }
+  const trip = { id: 't1', status: 'awaiting_decision', organizer_id: 'u1', members: [{ id: 'u1' }, { id: 'u2' }] }
   const api = {
     async getTrip(id) { calls.push('trip'); return options.trip ? options.trip(id) : trip },
     async listVersions(id) { calls.push('versions'); return options.versions ? options.versions(id) : { versions: Array.from({ length: base }, (_, i) => ({ version: i + 1, plan_id: `p${i + 1}` })) } },
     async getMine(id, version) { calls.push('mine'); return options.mine ? options.mine(id, version) : feedback(version) },
     async getOverview(id, version) { calls.push('overview'); return options.overview ? options.overview(id, version) : { version, feedback: [feedback(version), feedback(version, 'u2', 'needs_changes')], pending_member_ids: [] } },
+    async getDecisions(id) { calls.push('decisions'); return options.decisions ? options.decisions(id) : [{ id: 'discussion', kind: 'revision', target_version: base + 1, status: 'confirmed' }] },
     async revise(id, command) { calls.push('POST'); starts.push(clone(command)); return options.post ? options.post(id, command) : receipt('pending', base + 1) },
     async getRun(id, runId) { calls.push('run'); return options.get ? options.get(id, runId) : receipt('completed', base + 1) },
   }
@@ -52,7 +53,7 @@ test('an organizer must first submit own CURRENT feedback before any overview re
 })
 
 test('members and inactive stages cannot revise', async () => {
-  for (const trip of [{ status: 'reviewing', organizer_id: 'u2', members: [{ id: 'u1' }] }, ...['revising', 'confirmed', 'dissolved', 'manual_resolution'].map(status => ({ status, organizer_id: 'u1', members: [{ id: 'u1' }] }))]) {
+  for (const trip of [{ status: 'awaiting_decision', organizer_id: 'u2', members: [{ id: 'u1' }] }, ...['reviewing', 'revising', 'confirmed', 'dissolved', 'manual_resolution'].map(status => ({ status, organizer_id: 'u1', members: [{ id: 'u1' }] }))]) {
     const h = harness({ trip: () => trip })
     await h.session.resume(); await h.session.start(1)
     assert.equal(h.starts.length, 0)
@@ -225,6 +226,7 @@ test('a late verification 404 cannot delete another page\'s new revision receipt
 test('a completed V2 permits V3 only after a separate click and fresh V2 feedback', async () => {
   let published = 1
   const h = harness({ versions: () => ({ versions: Array.from({ length: published }, (_, i) => ({ version: i + 1, plan_id: `p${i + 1}` })) }),
+    decisions: () => [{ id: 'discussion', kind: 'revision', target_version: published + 1, status: 'confirmed' }],
     post: (_trip, command) => { published = command.expected_version + 1; return receipt('completed', published, `r${published}`) } })
   await h.session.resume(); await h.session.start(1)
   assert.equal(h.starts.length, 1); assert.equal(h.session.state.run.target_version, 2)
@@ -252,4 +254,57 @@ test('an explicit retry waits for an overlapping terminal refresh and then verif
   await Promise.all([polling, retrying])
   assert.equal(h.starts.length, 2)
   assert.equal(h.starts[1].force, true)
+})
+
+test('revision cannot bypass an absent, unconfirmed or old-version group discussion', async () => {
+  for (const decisions of [[], [{ kind: 'revision', target_version: 2, status: 'pending' }],
+    [{ kind: 'revision', target_version: 1, status: 'confirmed' }],
+    [{ kind: 'general', target_version: 2, status: 'confirmed' }],
+    [{ kind: 'revision', target_version: 2, status: 'confirmed' }, { kind: 'hard_conflict', target_version: 2, status: 'interpreted' }]]) {
+    const h = harness({ decisions: () => decisions })
+    await h.session.resume(); await h.session.start(1, true)
+    assert.equal(h.starts.length, 0)
+    assert.match(h.session.state.error, /协商|解读/)
+  }
+})
+
+test('a discussion invalidated while the user is away cannot be used on an explicit continue', async () => {
+  let status = 'confirmed'
+  const h = harness({ decisions: () => [{ kind: 'revision', target_version: 2, status }] })
+  await h.session.resume(); h.session.pause(); status = 'pending'; await h.session.resume(); await h.session.start(1)
+  assert.equal(h.starts.length, 0)
+})
+
+test('a revision can pause for another organizer decision without becoming a malformed receipt', async () => {
+  const h = harness({ post: () => receipt('waiting_for_organizer') })
+  await h.session.resume(); await h.session.start(1)
+  assert.equal(h.session.state.run.status, 'waiting_for_organizer')
+  assert.equal(h.session.state.pendingRequest, null)
+  assert.equal(h.timers.size, 0)
+})
+
+test('a revision awaiting a decision unlocks discussion and resumes only on an explicit confirmed continuation', async () => {
+  let decisionStatus = 'confirmed', posts = 0
+  const h = harness({
+    decisions: () => [{ id: 'revision-discussion', kind: 'revision', target_version: 2, status: decisionStatus }],
+    post: () => receipt('pending', 2, `r${++posts}`),
+    get: () => { decisionStatus = 'pending'; return receipt('waiting_for_organizer', 2, 'r1') },
+  })
+  await h.session.resume(); await h.session.start(1); await h.tick()
+  assert.equal(h.session.state.run.status, 'waiting_for_organizer')
+  assert.equal(h.session.state.pendingRequest, null)
+  assert.equal(h.session.state.busy, false)
+  assert.equal(h.session.state.refreshing, false)
+  assert.equal(h.timers.size, 0)
+  assert.equal(h.starts.length, 1)
+  await h.session.resume()
+  assert.equal(h.starts.length, 1, 'returning to the room must not automatically start another revision')
+  await h.session.start(1)
+  assert.equal(h.starts.length, 1, 'a pending decision must block even an explicit retry')
+  decisionStatus = 'confirmed'
+  assert.equal(h.starts.length, 1, 'confirmation alone does not start a revision')
+  await h.session.start(1)
+  assert.equal(h.starts.length, 2)
+  assert.equal(h.session.state.run.id, 'r2')
+  h.session.dispose()
 })

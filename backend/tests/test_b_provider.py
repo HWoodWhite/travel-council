@@ -402,3 +402,118 @@ def test_repair_keeps_expired_price_unverified():
                                [ValidationIssue(code="schedule_overlap", severity="error", message="时间重叠")])
     assert any("费用待核实" in w for w in repaired.warnings)
     assert all(n.estimated_cost == 0.0 for d in repaired.days for n in d.nodes if n.poi_id)
+
+
+def test_ambiguous_questions_expose_structured_effects_for_the_original_query():
+    candidates = [poi("park:1", "越秀公园", category="park"),
+                  poi("park:2", "黄花岗公园", category="park")]
+    ambiguous = SimpleNamespace(key="p0", query="公园", city="广州", status="ambiguous",
+                                candidates=candidates, selected=None, opening=None, field_quality={})
+    supply = SimpleNamespace(status="needs_clarification", places=[ambiguous], legs=[],
+                             issues=[], request_hash="ambiguous")
+    provider = _provider(supply, bind_run=False, planner=None, pois=candidates)
+    questions = provider.generate(context(preferences=[preference(must_visit=["公园"])]))
+    assert questions[0].kind == "place_selection" and questions[0].target_version == 1
+    assert questions[0].option_effects[0].replace_must_visit == {"公园": "park:1"}
+    assert questions[0].option_effects[1].replace_must_visit == {"公园": "park:2"}
+
+
+def test_confirmed_structured_choice_is_shared_by_planner_request_and_validator():
+    from app.services.decision_constraints import effective_preferences
+
+    parks = [poi("park:1", "越秀公园", category="park"),
+             poi("park:2", "黄花岗公园", category="park")]
+    decision = DecisionRecord(
+        id="park-decision", question="选择公园", options=[p.name for p in parks],
+        kind="place_selection", target_version=1, status="confirmed", revision=2,
+        selected_option_index=1,
+        option_effects=[{"replace_must_visit": {"公园": p.id}} for p in parks],
+    )
+    ctx = context(preferences=[preference(must_visit=["公园"])], decisions=[decision])
+    provider = _provider(bundle(parks), bind_run=False, planner=None,
+                         catalog=FakeCatalog(parks), pois=parks)
+    assert provider._build_request(ctx).places[0].selected_poi_id == "park:2"
+    plan = provider.generate(ctx)
+    assert plan.days[0].nodes[0].poi_id == "park:2"
+    assert not [i for i in validate_plan(plan, ctx.trip, effective_preferences(
+        ctx.preferences, ctx.decisions, ctx.target_version)) if i.severity == "error"]
+    assert ctx.preferences[0].must_visit == ["公园"]
+
+
+def test_hard_conflict_questions_do_not_expose_members_and_require_explicit_tradeoff():
+    ctx = context(preferences=[preference(must_visit=["陈家祠"]),
+                               preference(user_id="u2", must_visit=[], avoid=["陈家祠"])])
+    provider = _provider(None, bind_run=False, planner=None)
+    questions = provider.generate(ctx)
+    assert len(questions) == 1 and questions[0].kind == "hard_conflict"
+    assert "u1" not in questions[0].question and "u2" not in questions[0].question
+    assert questions[0].option_effects[0].waive_avoid == ["陈家祠"]
+    assert questions[0].option_effects[1].waive_must_visit == ["陈家祠"]
+
+
+@pytest.mark.parametrize("selected", [0, 1])
+def test_confirmed_hard_conflict_choice_can_generate_a_valid_plan(selected):
+    from app.services.decision_constraints import effective_preferences
+
+    prefs = [preference(must_visit=["陈家祠"]),
+             preference(user_id="u2", must_visit=[], avoid=["陈家祠"])]
+    ctx = context(preferences=prefs)
+    provider = _provider(None, bind_run=False, planner=None)
+    question = provider.generate(ctx)[0]
+    decision = DecisionRecord(id="conflict", **question.model_dump(),
+                              status="confirmed", selected_option_index=selected, revision=1)
+    ctx.decisions = [decision]
+    result = provider.generate(ctx)
+    assert isinstance(result, Plan)
+    ids = {n.poi_id for day in result.days for n in day.nodes}
+    assert ("gz-chen-clan" in ids) == (selected == 0)
+    assert not [i for i in validate_plan(result, ctx.trip, effective_preferences(
+        prefs, ctx.decisions, ctx.target_version)) if i.severity == "error"]
+    assert prefs[0].must_visit == ["陈家祠"] and prefs[1].avoid == ["陈家祠"]
+
+
+def test_same_place_id_and_name_are_one_hard_conflict():
+    ctx = context(preferences=[preference(must_visit=["gz-chen-clan"]),
+                               preference(user_id="u2", must_visit=[], avoid=["陈家祠"])])
+    questions = _provider(None, bind_run=False, planner=None).generate(ctx)
+    assert questions[0].kind == "hard_conflict"
+    assert questions[0].option_effects[0].replace_must_visit == {"gz-chen-clan": "gz-chen-clan"}
+
+
+def test_unconfirmed_hard_choice_does_not_silently_waive_a_requirement():
+    provider = _provider(None, bind_run=False, planner=None)
+    ctx = context(preferences=[preference(must_visit=["陈家祠"]),
+                               preference(user_id="u2", must_visit=[], avoid=["陈家祠"])])
+    question = provider.generate(ctx)[0]
+    ctx.decisions = [DecisionRecord(id="unconfirmed", **question.model_dump(),
+                                    status="interpreted", selected_option_index=0, revision=1)]
+    assert isinstance(provider.generate(ctx), list)
+
+
+def test_place_selection_cannot_make_a_different_catalog_place_pass_validation():
+    from app.services.decision_constraints import effective_preferences
+
+    decision = DecisionRecord(
+        id="selection", question="选择公园", options=["不存在", "其他"],
+        kind="place_selection", status="confirmed", selected_option_index=0,
+        option_effects=[{"replace_must_visit": {"公园": "invented:park"}}, {}],
+    )
+    ctx = context(preferences=[preference(must_visit=["公园"])], decisions=[decision])
+    plan = _provider(None, bind_run=False, planner=None).generate(ctx)
+    assert "missing_required_place" in [i.code for i in validate_plan(
+        plan, ctx.trip, effective_preferences(ctx.preferences, ctx.decisions, 1))]
+
+
+def test_confirmed_place_choice_does_not_relax_a_budget_error():
+    from app.services.decision_constraints import effective_preferences
+
+    decision = DecisionRecord(
+        id="selection", question="选择场馆", options=["陈家祠", "省博"],
+        kind="place_selection", status="confirmed", selected_option_index=0,
+        option_effects=[{"replace_must_visit": {"场馆": "gz-chen-clan"}}, {}],
+    )
+    ctx = context(preferences=[preference(must_visit=["场馆"], budget=1)], decisions=[decision])
+    plan = _provider(None, bind_run=False, planner=None).generate(
+        context(preferences=[preference(must_visit=["陈家祠"], budget=100)]))
+    assert "budget_exceeded" in [i.code for i in validate_plan(
+        plan, ctx.trip, effective_preferences(ctx.preferences, ctx.decisions, 1))]

@@ -38,6 +38,7 @@ function validPending(value: unknown): value is PendingConsensus {
   return typeof payload.request_id === 'string' && payload.request_id.length >= 8 && payload.request_id.length <= 80
     && revision(payload.expected_revision) && typeof payload.content === 'string'
     && !!payload.content.trim() && payload.content.length <= 2000
+    && (payload.selected_option_index === undefined || payload.selected_option_index === null || revision(payload.selected_option_index))
 }
 function validDecision(value: unknown): value is DecisionRecord {
   return record(value) && typeof value.id === 'string' && !!value.id && typeof value.question === 'string'
@@ -45,10 +46,15 @@ function validDecision(value: unknown): value is DecisionRecord {
     && revision(value.revision) && ['pending', 'interpreting', 'interpreted', 'confirmed'].includes(String(value.status))
     && (value.content === null || typeof value.content === 'string')
     && (value.interpretation === null || typeof value.interpretation === 'string')
+    && (value.target_version === undefined || typeof value.target_version === 'number' && [1, 2, 3].includes(value.target_version))
+    && (value.option_effects === undefined || Array.isArray(value.option_effects) && value.option_effects.every(record)
+      && (!value.option_effects.length || value.option_effects.length === value.options.length))
+    && (value.selected_option_index === undefined || value.selected_option_index === null
+      || revision(value.selected_option_index) && value.selected_option_index < value.options.length)
 }
 function validRun(value: unknown, tripId: string, decisionId?: string): value is RunView {
   return record(value) && typeof value.id === 'string' && !!value.id && value.trip_id === tripId
-    && value.kind === 'interpret' && value.target_version === 1
+    && value.kind === 'interpret' && typeof value.target_version === 'number' && [1, 2, 3].includes(value.target_version)
     && typeof value.decision_id === 'string' && !!value.decision_id && (!decisionId || value.decision_id === decisionId)
     && ['pending', 'running', 'completed', 'failed', 'cancelled'].includes(String(value.status))
     && typeof value.provider === 'string' && typeof value.retry_count === 'number'
@@ -141,6 +147,8 @@ export function createDecisionSession(scope: Scope, dependencies: Dependencies =
   }
   function acceptRun(next: RunView, decisionId: string) {
     if (!validRun(next, scope.tripId, decisionId)) throw new Error('解读任务与当前协商事项不匹配，请重新读取。')
+    const shown = state.decisions.find((item) => item.id === decisionId)
+    if (shown?.target_version !== undefined && next.target_version !== shown.target_version) throw new Error('解读任务不属于当前版本的协商，请重新读取。')
     if (!stillOwned()) throw new Error('协商任务已在其他页面更新，请重新进入小队。')
     const saved = storage.get(key)
     if (record(saved) && validRun(saved.run, scope.tripId, decisionId) && saved.run.id === next.id
@@ -217,7 +225,7 @@ export function createDecisionSession(scope: Scope, dependencies: Dependencies =
     mutation = result
     return result
   }
-  function submit(decisionId: string, content: string, expectedRevision: number): Promise<RunView | null> {
+  function submit(decisionId: string, content: string, expectedRevision: number, selectedOptionIndex?: number | null): Promise<RunView | null> {
     if (disposed || !active || mutation || refreshPromise) return Promise.resolve(null)
     if (state.pendingSubmission) {
       if (state.pendingSubmission.decisionId === decisionId) return submitPending(state.pendingSubmission)
@@ -228,7 +236,12 @@ export function createDecisionSession(scope: Scope, dependencies: Dependencies =
     if (!state.loaded || !decision || decision.revision !== expectedRevision || decision.status === 'confirmed') {
       update({ error: '协商记录已变化，请读取最新内容后再提交。' }); return Promise.resolve(null)
     }
-    const command = { decisionId, payload: { request_id: createRequestId(), expected_revision: expectedRevision, content: content.trim() } }
+    const requiresSelection = Boolean(decision.option_effects?.length)
+    if (requiresSelection && (!revision(selectedOptionIndex) || selectedOptionIndex >= decision.options.length)) {
+      update({ error: '请明确选择小队共同决定的选项，再提交结论。' }); return Promise.resolve(null)
+    }
+    const command = { decisionId, payload: { request_id: createRequestId(), expected_revision: expectedRevision, content: content.trim(),
+      ...(requiresSelection ? { selected_option_index: selectedOptionIndex } : {}) } }
     if (!scope.tripId || !scope.userId || !validPending(command)) {
       update({ error: '请填写 1–2000 字的协商结论。' }); return Promise.resolve(null)
     }
@@ -249,7 +262,8 @@ export function createDecisionSession(scope: Scope, dependencies: Dependencies =
       try {
         const decision = await api.confirm(scope.tripId, decisionId, { expected_revision: expectedRevision, acknowledged: true })
         if (!validDecision(decision) || decision.id !== decisionId || decision.revision !== expectedRevision
-          || decision.status !== 'confirmed' || decision.interpretation !== shown.interpretation) {
+          || decision.status !== 'confirmed' || decision.interpretation !== shown.interpretation
+          || decision.selected_option_index !== shown.selected_option_index) {
           throw new Error('确认响应与已查看的解读不一致，请重新读取。')
         }
         if (!stillOwned()) return null

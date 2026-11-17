@@ -1,7 +1,7 @@
 import type { Trip, TripStatus } from '../types/trip'
 import type { FeedbackRecord } from '../types/feedback'
 import type { Plan } from '../types/plan'
-import type { VersionOverview } from '../types/business'
+import type { DecisionRecord, VersionOverview } from '../types/business'
 
 export type TaskKind = 'pending' | 'waiting' | 'completed'
 
@@ -21,6 +21,14 @@ export interface PlanStageMessage {
   title: string
   description: string
   tone: 'neutral' | 'waiting' | 'warning' | 'success'
+}
+
+/** A confirmed V1 discussion cannot authorize a later version's generation. */
+export function canContinueDecisionGeneration(decisions: readonly DecisionRecord[], publishedVersions: number | null): boolean {
+  if (publishedVersions === null || !Number.isInteger(publishedVersions) || publishedVersions < 0 || publishedVersions >= 3 || !decisions.length) return false
+  const target = publishedVersions + 1
+  return decisions.every((decision) => decision.status === 'confirmed' && (decision.target_version ?? 1) === target)
+    && (publishedVersions === 0 || decisions.some((decision) => decision.kind === 'revision'))
 }
 
 export function canCollectPreferences(status: TripStatus): boolean {

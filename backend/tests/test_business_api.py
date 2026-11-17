@@ -76,6 +76,23 @@ def room(members=1, submitted=True):
 
 def start(trip, headers, version=0):
     route = "planning-runs" if version == 0 else "revise"
+    if version:
+        # The successful revision path now includes explicit team consensus.
+        # Separate regression tests verify that bypassing this path is rejected.
+        base = f"/api/trips/{trip['id']}"
+        discussion = client.post(base + "/revision-discussion", headers=headers, json={
+            "request_id": str(uuid4()), "expected_version": version,
+        })
+        assert discussion.status_code == 200, discussion.text
+        decision = discussion.json()
+        assert client.post(base + f"/decisions/{decision['id']}/consensus", headers=headers, json={
+            "request_id": str(uuid4()), "expected_revision": decision["revision"],
+            "content": "小队讨论后同意按本版反馈调整，保留其他安排。",
+        }).status_code == 202
+        decision = client.get(base + "/decisions", headers=headers).json()[0]
+        assert client.post(base + f"/decisions/{decision['id']}/confirm", headers=headers, json={
+            "expected_revision": decision["revision"], "acknowledged": True,
+        }).status_code == 200
     response = client.post(f"/api/trips/{trip['id']}/{route}", headers=headers, json={
         "request_id": str(uuid4()), "expected_version": version,
     })

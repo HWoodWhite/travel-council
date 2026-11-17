@@ -3,6 +3,7 @@ import type { Ref } from 'vue'
 import type { ConfirmationRecord } from '../types/business'
 import type { Plan } from '../types/plan'
 import { createConfirmationSession } from '../services/confirmation-session'
+import type { ReviewConfirmationWarnings } from '../services/confirmation-session'
 import { API_BASE_URL } from '../services/request'
 
 export function usePlanConfirmation(tripId: Ref<string>, userId: Ref<string>, plan: Ref<Plan | null>, manualRevision: Ref<number>) {
@@ -31,10 +32,10 @@ export function usePlanConfirmation(tripId: Ref<string>, userId: Ref<string>, pl
   return {
     busy, error, result,
     resume: () => connect()?.resume(),
-    confirm: async (directLock: boolean, acknowledged = false) => {
+    confirm: async (directLock: boolean, acknowledged = false, reviewWarnings?: ReviewConfirmationWarnings) => {
       const current = connect()
       if (!current) { error.value = '请先登录并查看真实旅行的当前行程。'; return null }
-      return current.confirm(directLock, acknowledged)
+      return current.confirm(directLock, acknowledged, reviewWarnings)
     },
     pause: () => session?.pause(),
   }

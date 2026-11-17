@@ -2,11 +2,16 @@ from fastapi import APIRouter, BackgroundTasks, Depends
 
 from ..dependencies import get_current_user
 from ..schemas import User
-from ..schemas.business import ConfirmDecision, ConsensusRequest, DecisionRecord, RunView
+from ..schemas.business import ConfirmDecision, ConsensusRequest, DecisionRecord, RunRequest, RunView
 from ..services.business_service import business_service
 
 
 router = APIRouter(prefix="/api/trips", tags=["organizer decisions"])
+
+
+@router.post("/{trip_id}/revision-discussion", response_model=DecisionRecord)
+def start_revision_discussion(trip_id: str, payload: RunRequest, user: User = Depends(get_current_user)):
+    return business_service.start_revision_discussion(trip_id, user, payload)
 
 
 @router.get("/{trip_id}/decisions", response_model=list[DecisionRecord])

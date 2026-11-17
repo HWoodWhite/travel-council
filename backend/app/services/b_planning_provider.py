@@ -22,6 +22,7 @@ import json
 import logging
 import os
 import re
+from dataclasses import replace
 from datetime import date
 from typing import Any
 
@@ -35,15 +36,17 @@ from ..schemas.planning_data import LegQuery, PlanningDataBundle, PlanningDataRe
 from .b_llm_client import DeepSeekClient, PlannerError
 from .planning_data_service import PlanningDataService, normalized_name
 from .planning_port import PlanningInput
+from .decision_constraints import effective_preferences
 
 logger = logging.getLogger(__name__)
 
 # C/D can filter these on the confirmation page; a draft may be confirmed only
 # after showing them and a second acknowledgement (team decision 3-1).
 UNVERIFIED_PREFIX = "待核实｜"
-# Option text carries the catalog ID so a confirmed decision can be mapped
-# back to selected_poi_id in the next run without changing C's schemas.
-# ReviewAgent echoes options into its interpretation, so the marker survives.
+# Keep catalog IDs visible in option labels for review. New decisions use
+# structured effects plus an explicitly confirmed option index for both B and
+# C. Marker parsing remains for the older provider's selection adapter only;
+# free text never grants a validator waiver.
 OPTION_ID_MARK = "〔目录ID:{}〕"
 OPTION_ID_PATTERN = re.compile(r"〔目录ID:([A-Za-z0-9:_-]+)〕")
 HARD_BLOCK_CODES = frozenset({"place_closed", "no_reliable_match", "no_route"})
@@ -106,8 +109,8 @@ class DeterministicPlanner:
         budget = constraints.get("budget_per_member")
         avoid = set(constraints.get("avoid") or [])
         must = list(constraints.get("must_visit") or [])
-        usable = [p for p in pois if p.get("name") not in avoid]
-        usable.sort(key=lambda p: (0 if any(m in str(p.get("name")) or str(p.get("name")) in m
+        usable = [p for p in pois if p.get("name") not in avoid and p.get("id") not in avoid]
+        usable.sort(key=lambda p: (0 if any(m == p.get("id") or m in str(p.get("name")) or str(p.get("name")) in m
                                            for m in must) else 1, str(p.get("id"))))
         by_city = {}
         for poi in usable:
@@ -234,7 +237,8 @@ class BPlanningProvider:
 
     @staticmethod
     def _constraints(context: PlanningInput) -> dict:
-        preferences = list(context.preferences or [])
+        preferences = effective_preferences(context.preferences or [], context.decisions,
+                                            context.target_version)
         budgets = [p.budget for p in preferences if p.budget is not None]
         walks = [p.walking_limit_minutes for p in preferences if p.walking_limit_minutes is not None]
         paces = [p.pace for p in preferences if p.pace]
@@ -293,6 +297,8 @@ class BPlanningProvider:
         return None
 
     def _build_request(self, context: PlanningInput, excluded: set[str] | None = None) -> PlanningDataRequest:
+        context = replace(context, preferences=effective_preferences(
+            context.preferences, context.decisions, context.target_version))
         if not context.trip.cities:
             raise PlannerError("冻结旅行没有城市，无法构造供数请求")
         excluded = excluded or set()
@@ -315,7 +321,10 @@ class BPlanningProvider:
             for term in must[:10]:
                 if len(places) >= 10:
                     break
-                candidates = [p for p in self.catalog.list_pois(city, keyword=term, limit=8)
+                explicit = self.catalog.get_poi(term)
+                hits = ([explicit] if explicit is not None and normalize_city(explicit.city or "") == city
+                        else self.catalog.list_pois(city, keyword=term, limit=8))
+                candidates = [p for p in hits
                               if p.id not in excluded and p.id not in used_ids]
                 if not candidates:
                     continue
@@ -325,7 +334,7 @@ class BPlanningProvider:
                     add(city, picked.name, categories=[picked.category],
                         selected_poi_id=picked.id)
                     continue
-                exact = [p for p in candidates if p.name == term]
+                exact = [p for p in candidates if p.name == term or p.id == term]
                 if len(exact) == 1:
                     used_ids.add(exact[0].id)
                     add(city, exact[0].name, categories=[exact[0].category],
@@ -389,7 +398,7 @@ class BPlanningProvider:
         return self._prepare(context, PlanningDataRequest.model_validate(payload))
 
     @staticmethod
-    def _questions(bundle: PlanningDataBundle) -> list[DecisionQuestion]:
+    def _questions(bundle: PlanningDataBundle, target_version=1) -> list[DecisionQuestion]:
         questions = []
         for place in bundle.places:
             if place.status != "ambiguous":
@@ -404,8 +413,68 @@ class BPlanningProvider:
                 questions.append(DecisionQuestion(
                     question=f"「{place.query}」匹配到多个候选地点，请确认本次安排哪一个？",
                     options=options,
+                    kind="place_selection", target_version=target_version,
+                    option_effects=[{"replace_must_visit": {place.query: poi.id}}
+                                    for poi in list(place.candidates or [])[:6]],
                 ))
         return questions[:10]
+
+    def _hard_conflicts(self, context: PlanningInput) -> list[DecisionQuestion]:
+        """Ask for an explicit place-level tradeoff before attempting repair.
+
+        Match exact submitted terms or unambiguous catalog IDs/names/aliases.
+        Do not infer semantic equivalence for arbitrary free text, or expose
+        which member supplied a requirement in the shareable question.
+        """
+        cities = {normalize_city(city.city) for city in context.trip.cities}
+        cache = {}
+
+        def identity(term):
+            term = term.strip()
+            if term in cache:
+                return cache[term]
+            poi = self.catalog.get_poi(term)
+            if poi is None:
+                matches = {}
+                for city in cities:
+                    for candidate in self.catalog.list_pois(city, keyword=term, limit=200):
+                        names = [candidate.name, *getattr(candidate, "aliases", [])]
+                        if any(normalized_name(name) == normalized_name(term) for name in names):
+                            matches[candidate.id] = candidate
+                if len(matches) == 1:
+                    poi = next(iter(matches.values()))
+            if poi is not None and normalize_city(poi.city or "") in cities:
+                result = ("poi:" + poi.id, poi.name, poi.id)
+            else:
+                result = ("term:" + normalized_name(term), term, None)
+            cache[term] = result
+            return result
+
+        must, avoid = {}, {}
+        for pref in context.preferences:
+            if not pref.submitted:
+                continue
+            for collection, terms in ((must, pref.must_visit), (avoid, pref.avoid)):
+                for term in terms:
+                    key, label, poi_id = identity(term)
+                    entry = collection.setdefault(key, {"terms": set(), "label": label, "poi_id": poi_id})
+                    entry["terms"].add(term.strip())
+        questions = []
+        for key in sorted(must.keys() & avoid.keys())[:10]:
+            required, excluded = must[key], avoid[key]
+            must_terms, avoid_terms = sorted(required["terms"]), sorted(excluded["terms"])
+            keep = {"waive_avoid": avoid_terms}
+            if required["poi_id"]:
+                keep["replace_must_visit"] = {term: required["poi_id"] for term in must_terms}
+            label = required["label"]
+            questions.append(DecisionQuestion(
+                kind="hard_conflict", target_version=context.target_version,
+                question=f"「{label}」同时被要求必去和避开，请小队讨论后明确选择本次取舍。",
+                options=[f"安排「{label}」，本次放宽该地点的避开要求",
+                         f"不安排「{label}」，本次放宽该地点的必去要求"],
+                option_effects=[keep, {"waive_must_visit": must_terms}],
+            ))
+        return questions
 
     @staticmethod
     def _warnings(bundle: PlanningDataBundle) -> list[str]:
@@ -540,13 +609,17 @@ class BPlanningProvider:
             raise PlannerError(f"数据阻塞，需替换地点或调整路线：{hard[0].message}")
 
     def generate(self, context: PlanningInput):
+        context = replace(context, preferences=effective_preferences(
+            context.preferences, context.decisions, context.target_version))
+        if questions := self._hard_conflicts(context):
+            return questions
         excluded: set[str] = set()
         request, bundle = None, None
         for attempt in range(2):
             request = self._build_request(context, excluded)
             bundle = self._prepare(context, request)
-            if bundle.status == "needs_clarification" and context.previous_plan is None:
-                questions = self._questions(bundle)
+            if bundle.status == "needs_clarification":
+                questions = self._questions(bundle, context.target_version)
                 if questions:
                     return questions
             service = [i for i in bundle.issues if i.code in SERVICE_ERROR_CODES]
@@ -575,6 +648,8 @@ class BPlanningProvider:
         return self._finalize(context, raw, allowed, self._warnings(bundle))
 
     def repair(self, context: PlanningInput, plan: Plan, issues):
+        context = replace(context, preferences=effective_preferences(
+            context.preferences, context.decisions, context.target_version))
         problem = [item.model_dump() if hasattr(item, "model_dump") else dict(item) for item in issues]
         # Reuse the same supply path as generate so expired/unknown prices stay
         # normalized instead of being re-read from the raw catalog (C feedback #2).
@@ -614,6 +689,24 @@ class BPlanningProvider:
         return self._finalize(context, raw, allowed, list(plan.warnings))
 
     def interpret(self, question, content: str) -> str:
+        effects = getattr(question, "option_effects", [])
+        selected = getattr(question, "selected_option_index", None)
+        if effects and isinstance(selected, int) and not isinstance(selected, bool) and 0 <= selected < len(effects):
+            effect = effects[selected]
+            changes = [f'必去“{term}”将按目录地点 ID {poi_id} 核对'
+                       for term, poi_id in effect.replace_must_visit.items()]
+            changes += [f'本次放宽“{term}”的必去要求' for term in effect.waive_must_visit]
+            changes += [f'本次放宽“{term}”的避开要求' for term in effect.waive_avoid]
+            text = ("【协商结论解读（待发起人确认）】\n"
+                    f"待决策事项：{question.question}\n"
+                    f"发起人提交的群聊结论：{content}\n"
+                    f"本次明确选择：{question.options[selected]}\n"
+                    "确认后生效的取舍：" + "；".join(changes) + "。\n"
+                    "以上取舍仅在确认这版解读后用于规划和校验；原始需求记录不变，"
+                    "其余预算、可参与时间、步行及其他地点要求保持不变。")
+            if len(text) > 4000:
+                raise PlannerError("协商解读超过 4000 字符，请缩短讨论结论")
+            return text
         text = self.review.interpret_consensus(question, content)
         if not isinstance(text, str) or not text.strip() or len(text) > 4000:
             raise PlannerError("协商解读结果为空或超过 4000 字符")

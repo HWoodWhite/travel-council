@@ -2,7 +2,7 @@
 from datetime import datetime, timezone
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from .agent import ValidationIssue
 from .feedback import FeedbackPayload
@@ -55,10 +55,27 @@ class ManualPlanUpdate(Command):
     plan: Plan
 
 
+class ConstraintEffect(Command):
+    # Only the trusted planner creates effects. HTTP clients select an option;
+    # they cannot submit arbitrary preference changes or alter budget/time.
+    replace_must_visit: dict[str, str] = Field(default_factory=dict)
+    waive_must_visit: list[str] = Field(default_factory=list)
+    waive_avoid: list[str] = Field(default_factory=list)
+
+
 class DecisionQuestion(Command):
     # B supplies only a shareable question; never individual raw preferences.
     question: str = Field(min_length=1, max_length=1000)
     options: list[str] = Field(min_length=2, max_length=6)
+    kind: Literal["general", "place_selection", "hard_conflict", "revision"] = "general"
+    target_version: int = Field(default=1, ge=1, le=3)
+    option_effects: list[ConstraintEffect] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def effects_match_options(self):
+        if self.option_effects and len(self.option_effects) != len(self.options):
+            raise ValueError("结构化取舍必须与显示选项逐一对应")
+        return self
 
     @field_validator("options")
     @classmethod
@@ -74,12 +91,17 @@ class DecisionRecord(DecisionQuestion):
     content: str | None = None
     interpretation: str | None = None
     revision: int = 0
+    selected_option_index: int | None = Field(default=None, ge=0)
+    feedback_fingerprint: str | None = None
+    discussion_request_id: str | None = None
+    discussion_fingerprint: str | None = None
 
 
 class ConsensusRequest(Command):
     request_id: str = Field(min_length=8, max_length=80)
     expected_revision: int = Field(ge=0)
     content: str = Field(min_length=1, max_length=2000)
+    selected_option_index: int | None = Field(default=None, ge=0)
 
 
 class ConfirmDecision(Command):

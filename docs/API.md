@@ -297,6 +297,7 @@ Authorization: Bearer <access_token>
 |---|---|---|
 | POST | `/planning-runs` | 发起人生成/继续 V1，202 + RunView |
 | POST | `/revise` | 发起人根据反馈生成 V2/V3，202 + RunView |
+| POST | `/revision-discussion` | 发起人创建或读取当前反馈对应的下一版讨论，200 + DecisionRecord |
 | GET | `/planning-runs/{run_id}` | 成员查询运行状态、校验问题与错误 |
 | GET | `/plans` | 当前 PlanResponse，含 manual_revision |
 | GET | `/plans/versions` | AI 版本、手工修订号、确认记录 |
@@ -319,6 +320,20 @@ Authorization: Bearer <access_token>
 
 Plan 响应新增只读 `cost_status`（unverified / not_assessed）、`budget_status`（undetermined / not_assessed）、`cost_warnings`。它们根据当前方案的费用警告计算，确认预览也返回同名字段。`unverified` 表示费用不完整；没有匹配警告也只表示尚未评估，不表示全程预算通过。Validator 返回 `cost_unverified` warning，原超预算 error 保留。金额未重算，用户确认后状态不自动变为已核实。详见 [C 交接文档第 9 节](C_BACKEND_HANDOFF.md#9-费用未核实状态2026-11-16)。
 
+### ABCD 联调补充 2026-11-17
+
+`POST /revision-discussion` 使用 `RunRequest`：`request_id`、当前已发布的 `expected_version=1/2`、以及明确跳过尚未反馈成员时的 `force`。先提交发起人自己的反馈且至少有一条修改要求，才能创建讨论。同一请求幂等返回原讨论；同一反馈的不同请求也不会重复创建问题。旅行进入 `awaiting_decision`，仍保留已发布的当前计划。
+
+V2/V3 必须先完成本轮讨论：提交共同结论 → 核对解读 → 确认最新 revision → 显式调用 `/revise`。直接 `/revise` 缺少讨论返回 409 `revision_consensus_required`；存在未确认事项返回 `decisions_pending`。`force=true` 只用于明确跳过缺席反馈，不跳过讨论。成员反馈更新使原结论失效，revision 增加并要求重新解读确认；解读任务执行期间暂拒反馈写入。确认已发布计划可以结束修订讨论，但仍须满足原有确认及提醒接受规则。
+
+`DecisionRecord` 增加 `kind`（`general/place_selection/hard_conflict/revision`）、`target_version`、`option_effects`、`selected_option_index`。`GET /decisions` 仅返回下一目标版本的事项；历史记录继续持久化并进入任务快照。解读任务的 `target_version` 与对应事项一致，可以为 1、2 或 3。
+
+地点消歧及必去／避开冲突的选项由可信后端生成，`option_effects` 与展示选项逐项对应。`POST /decisions/{id}/consensus` 在原字段外增加 `selected_option_index`；有结构化效果的事项必须明确选择，缺少或越界返回 422 `option_required`。客户端不能提交任意 `option_effects`。选项随结论 revision 一起保存，修改后必须重新查看解读并确认。
+
+只有已确认的选项效果用于后续规划和严格校验：模糊必去映射到具体目录 ID；地点冲突仅放宽该选项明确列出的必去或避开要求。原始成员需求与任务快照中的原始需求不改，预算、时间、步行等其他约束仍需校验。已发布版本的人工编辑沿用当时适用的已确认取舍。旧的无结构化效果的自由文本记录仍可读取，但不会自动取得约束豁免。
+
+D 最终确认会先读取当前提醒预览，展示完整提醒并要求明确接受。接受后再次核对版本、人工修订、全员意见及预览；内容变化要求重新查看，取消不发送确认 POST，过期 token 不自动重试。修复及复测记录见 [ABCD 联调日志](ABCD_INTEGRATION_LOG.md)。
+
 ### 兼容 `/generate`
 
 真实旅行上此接口进入同一业务层，保留同步 PlanResponse 返回格式。长任务建议改用 planning-runs。默认未配置 B 的规划器时返回 503；显式 `PLANNING_PROVIDER=mock` 使用固定四天模板，仍须通过旅行和成员条件校验。
@@ -330,5 +345,5 @@ Plan 响应新增只读 `cost_status`（unverified / not_assessed）、`budget_s
 - B 的真实 LLM 生成、修复、协商问题识别及解读。
 - A已提供数据/存储与事实适配；地图预测的业务校验政策、真实模型及正式部署仍需共同集成。
 - D 的反馈、协商、轮询、版本及手工编辑页面。
-- 结构化硬约束变更、手工历史读取/回滚、服务端通知。
+- 预算／时间等更广泛的结构化约束协商、手工历史读取/回滚、服务端通知；本轮已支持明确的地点消歧与必去／避开取舍。
 - 生产级持久任务队列和多实例支持。

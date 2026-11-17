@@ -39,7 +39,7 @@ export function useDecisions(tripId: Ref<string>, userId: Ref<string>) {
       || decisions.value.some((item) => item.status === 'interpreting')),
     resume: async () => { await connect()?.resume() },
     refresh: async () => { await connect()?.refresh() },
-    submit: async (decisionId: string, content: string, expectedRevision: number) => connect()?.submit(decisionId, content, expectedRevision) ?? null,
+    submit: async (decisionId: string, content: string, expectedRevision: number, selectedOptionIndex?: number | null) => connect()?.submit(decisionId, content, expectedRevision, selectedOptionIndex) ?? null,
     confirm: async (decisionId: string, expectedRevision: number) => connect()?.confirm(decisionId, expectedRevision) ?? null,
     pause: () => session?.pause(),
   }

@@ -29,7 +29,8 @@ function harness(options = {}) {
         calls.push('submit'); submissions.push({ decisionId, payload: clone(payload) })
         if (options.submit) return options.submit(tripId, decisionId, payload, server)
         server.decisions = server.decisions.map((item) => item.id === decisionId
-          ? { ...item, content: payload.content, revision: item.revision + 1, interpretation: null, status: 'interpreting' } : item)
+          ? { ...item, content: payload.content, revision: item.revision + 1, interpretation: null, status: 'interpreting',
+            ...(payload.selected_option_index !== undefined ? { selected_option_index: payload.selected_option_index } : {}) } : item)
         return run('pending', `r${submissions.length}`, decisionId)
       },
       async getRun(tripId, runId) {
@@ -381,4 +382,64 @@ test('malformed or wrong-scope receipts stay uncertain and cannot be displayed a
     assert.ok(h.session.state.pendingSubmission)
     assert.equal(h.timers.size, 0)
   }
+})
+
+test('structured place or hard-conflict decisions require an explicit valid selection', async () => {
+  for (const kind of ['place_selection', 'hard_conflict']) {
+    const h = harness({ decisions: [decision('pending', 0, 'd1', { kind, target_version: 1, option_effects: [{ action: 'keep' }, { action: 'skip' }], selected_option_index: null })] })
+    await h.session.resume()
+    for (const selection of [undefined, null, -1, 2, 0.5]) await h.session.submit('d1', '我们选择第一个地点', 0, selection)
+    assert.equal(h.submissions.length, 0)
+    await h.session.submit('d1', '我们选择第一个地点', 0, 0)
+    assert.equal(h.submissions.length, 1)
+    assert.equal(h.submissions[0].payload.selected_option_index, 0)
+    assert.equal(h.server.decisions[0].selected_option_index, 0)
+    h.session.dispose()
+  }
+})
+
+test('an unknown structured-selection POST recovers the original selection rather than a changed choice', async () => {
+  const decisions = [decision('pending', 0, 'd1', { kind: 'hard_conflict', option_effects: [{ action: 'keep' }, { action: 'skip' }] })]
+  const first = harness({ decisions, submit: () => { throw new sut.ApiError('lost response') } })
+  await first.session.resume(); await first.session.submit('d1', '小队决定保留必去地点', 0, 0)
+  const next = harness({ records: first.records, decisions })
+  await next.session.resume()
+  assert.equal(next.submissions[0].payload.selected_option_index, 0)
+  assert.equal(next.submissions[0].payload.content, '小队决定保留必去地点')
+  assert.equal(next.submissions[0].payload.request_id, first.submissions[0].payload.request_id)
+  first.session.dispose(); next.session.dispose()
+})
+
+test('V2 and V3 discussion interpretations accept their own target without auto-generating a version', async () => {
+  for (const target of [2, 3]) {
+    const h = harness({ decisions: [decision('pending', 0, 'd1', { kind: 'revision', target_version: target })],
+      submit: (_trip, id, payload, server) => {
+        server.decisions = [decision('interpreted', 1, id, { kind: 'revision', target_version: target, content: payload.content })]
+        return run('completed', 'revision-interpret', id, { target_version: target })
+      } })
+    await h.session.resume(); await h.session.submit('d1', '小队同意修改第二天下午安排', 0)
+    assert.equal(h.session.state.run.target_version, target)
+    assert.equal(h.session.state.decisions[0].status, 'interpreted')
+    await h.session.confirm('d1', 1)
+    assert.equal(h.session.state.decisions[0].status, 'confirmed')
+    assert.deepEqual(h.calls.filter(x => x === 'submit'), ['submit'])
+    h.session.dispose()
+  }
+})
+
+test('an interpretation receipt from another target version stays uncertain', async () => {
+  const h = harness({ decisions: [decision('pending', 0, 'd1', { kind: 'revision', target_version: 3 })],
+    submit: () => run('completed', 'old-version', 'd1', { target_version: 2 }) })
+  await h.session.resume(); await h.session.submit('d1', '本轮群聊结论', 0)
+  assert.equal(h.session.state.run, null)
+  assert.ok(h.session.state.pendingSubmission)
+  h.session.dispose()
+})
+
+test('feedback invalidation prevents confirming a previously displayed discussion revision', async () => {
+  const h = harness({ decisions: [decision('interpreted', 1, 'd1', { kind: 'revision', target_version: 2 })] })
+  await h.session.resume()
+  h.server.decisions = [decision('pending', 2, 'd1', { kind: 'revision', target_version: 2, content: null })]
+  await h.session.refresh(); await h.session.confirm('d1', 1)
+  assert.equal(h.confirmations.length, 0)
 })

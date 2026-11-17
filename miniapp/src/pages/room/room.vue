@@ -67,7 +67,12 @@
         <button v-if="pendingConsensus" class="decision-recover" :loading="submittingConsensus" :disabled="Boolean(decisionAction) || submittingConsensus || Boolean(confirmingDecisionId) || preparingGeneration" @click="recoverConsensus">确认上次协商提交结果</button>
         <view v-for="(decision, index) in decisions" :key="decision.id" class="decision-item">
           <text class="decision-question">{{ index + 1 }}. {{ decision.question }}</text>
-          <text v-for="(option, optionIndex) in decision.options" :key="optionIndex" class="decision-option">{{ optionIndex + 1 }}）{{ option }}</text>
+          <template v-if="decision.option_effects?.length">
+            <text class="decision-heading">请明确选择小队共同决定的取舍</text>
+            <button v-for="(option, optionIndex) in decision.options" :key="optionIndex" :class="['decision-option-button', { selected: draftSelection(decision) === optionIndex }]" :disabled="decisionInputsLocked || Boolean(decisionAction) || ['interpreting', 'confirmed'].includes(decision.status)" @click="selectDecisionOption(decision, optionIndex)">{{ draftSelection(decision) === optionIndex ? '✓ ' : '' }}{{ optionIndex + 1 }}）{{ option }}</button>
+            <text class="planning-copy">只有提交结论、核对解读并确认后，这项取舍才会用于后续规划。</text>
+          </template>
+          <text v-for="(option, optionIndex) in decision.option_effects?.length ? [] : decision.options" :key="optionIndex" class="decision-option">{{ optionIndex + 1 }}）{{ option }}</text>
           <view v-if="decision.content" class="decision-original"><text class="decision-heading">已提交的讨论结论</text><text class="decision-text">{{ decision.content }}</text></view>
           <text v-if="decision.status === 'interpreting'" class="decision-progress">此项结论正在解读，完成后会自动更新。</text>
           <view v-if="decision.interpretation" class="decision-interpretation"><text class="decision-heading">AI 对结论的解读</text><text class="decision-text">{{ decision.interpretation }}</text></view>
@@ -86,9 +91,9 @@
           </template>
         </view>
         <text v-if="!decisions.length && !decisionsError" class="planning-copy">{{ decisionsLoaded ? '暂未读取到待决策事项，请刷新进度后再操作。' : '正在读取待决策事项…' }}</text>
-        <text v-if="allDecisionsConfirmed" class="decision-confirmed">全部协商解读已确认。可以按下方按钮继续生成第一版行程；系统仍会校验原始需求。</text>
+        <text v-if="allDecisionsConfirmed" class="decision-confirmed">全部协商解读已确认。可以按下方按钮继续生成 V{{ (publishedVersionCount || 0) + 1 }}；系统会按已确认的取舍和其他原始需求校验。</text>
       </view>
-      <button v-if="canContinueGeneration" class="primary continue-generation" :loading="preparingGeneration" :disabled="preparingGeneration || Boolean(decisionAction)" @click="continueGeneration">按已确认安排继续生成</button>
+      <button v-if="canContinueGeneration" class="primary continue-generation" :loading="preparingGeneration" :disabled="preparingGeneration || Boolean(decisionAction)" @click="continueGeneration">按已确认安排继续生成 V{{ (publishedVersionCount || 0) + 1 }}</button>
       <button v-if="canOfferStart" class="primary" :loading="busy || preparingGeneration" :disabled="busy || preparingGeneration || isActive" @click="generate">{{ busy || preparingGeneration ? '正在提交…' : failedRun ? '重新发起生成' : '生成完整行程' }}</button>
       <view v-if="trip.status === 'dissolved'" class="dissolved-note">该旅行已被发起人解散。成员可在“旅行”页面将记录移入回收站。</view>
     </template>
@@ -105,6 +110,9 @@ import { ensureLogin } from '../../services/modules/auth'
 import { ApiError, resolveAssetUrl } from '../../services/request'
 import { usePlanningRun } from '../../composables/usePlanningRun'
 import { useDecisions } from '../../composables/useDecisions'
+import { useRevisionRun } from '../../composables/useRevisionRun'
+import { canContinueDecisionGeneration } from '../../services/planning-status'
+import { feedbackApi } from '../../services/modules/feedback'
 import type { Trip } from '../../types/contracts'
 import type { DecisionRecord, RunStatus } from '../../types/business'
 
@@ -114,9 +122,19 @@ const error = ref('')
 const tripId = ref('demo-trip')
 const currentUserId = ref('')
 const {
-  run, pendingRequest, busy, refreshing, error: runError, isActive,
+  run: planningRun, pendingRequest, busy: planningBusy, refreshing: planningRefreshing, error: planningError, isActive: planningActive,
   resume, start, pause, continueAfterDecisions,
 } = usePlanningRun(tripId, currentUserId)
+const {
+  run: revisionRun, pendingRequest: pendingRevision, busy: revisionBusy, refreshing: revisionRefreshing,
+  error: revisionError, isActive: revisionActive, resume: resumeRevision, start: startRevision, pause: pauseRevision,
+} = useRevisionRun(tripId, currentUserId)
+const run = computed(() => (publishedVersionCount.value || 0) > 0 ? revisionRun.value : planningRun.value)
+const busy = computed(() => planningBusy.value || revisionBusy.value)
+const refreshing = computed(() => planningRefreshing.value || revisionRefreshing.value)
+const isActive = computed(() => planningActive.value || revisionActive.value)
+const runError = computed(() => (publishedVersionCount.value || 0) > 0 ? revisionError.value : planningError.value)
+const generationPending = computed(() => pendingRequest.value || pendingRevision.value)
 const {
   decisions, run: interpretationRun, pendingSubmission: pendingConsensus, busy: submittingConsensus,
   refreshing: decisionsRefreshing, confirmingId: confirmingDecisionId, error: decisionsError,
@@ -133,7 +151,7 @@ const memberError = ref('')
 const decisionPaneEnabled = ref(false)
 const decisionAction = ref('')
 const decisionUiError = ref('')
-interface DecisionDraft { revision: number; text: string; dirty: boolean }
+interface DecisionDraft { revision: number; text: string; selected: number | null; dirty: boolean }
 const decisionDrafts = ref<Record<string, DecisionDraft>>({})
 const joinRequests = ref<Array<{ user_id: string; nickname: string; requested_at: string }>>([])
 let refreshTimer: ReturnType<typeof setInterval> | null = null
@@ -157,11 +175,11 @@ const hasPublishedPlan = computed(() => (publishedVersionCount.value || 0) > 0
   || ['reviewing', 'revising', 'manual_resolution', 'confirmed'].includes(trip.value?.status || ''))
 const canViewDecisions = computed(() => decisionPaneEnabled.value && tripIsOpen.value && isOrganizer.value && trip.value?.status === 'awaiting_decision')
 const decisionInputsLocked = computed(() => !canViewDecisions.value || preparingGeneration.value || busy.value || isActive.value
-  || Boolean(pendingRequest.value) || submittingConsensus.value || Boolean(confirmingDecisionId.value) || interpretationActive.value)
-const allDecisionsConfirmed = computed(() => decisionsLoaded.value && decisions.value.length > 0 && decisions.value.every((decision) => decision.status === 'confirmed'))
+  || Boolean(generationPending.value) || submittingConsensus.value || Boolean(confirmingDecisionId.value) || interpretationActive.value)
+const allDecisionsConfirmed = computed(() => decisionsLoaded.value && canContinueDecisionGeneration(decisions.value, publishedVersionCount.value))
 const canContinueGeneration = computed(() => canViewDecisions.value && allDecisionsConfirmed.value && !decisionsError.value
-  && publishedVersionCount.value === 0 && !versionsError.value && !hasPublishedPlan.value
-  && !busy.value && !refreshing.value && !isActive.value && !pendingRequest.value
+  && !versionsError.value && publishedVersionCount.value !== null && publishedVersionCount.value < 3
+  && !busy.value && !refreshing.value && !isActive.value && !generationPending.value
   && !interpretationActive.value && !decisionsRefreshing.value && !decisionAction.value)
 const interpretationFailureMessage = computed(() => interpretationRun.value?.error?.replace('请使用新的 request_id 重试', '请重新提交结论') || '')
 const failedRun = computed(() => run.value?.status === 'failed' || run.value?.status === 'cancelled')
@@ -172,7 +190,7 @@ const canOfferStart = computed(() => canManage.value && !refreshing.value && pub
   && run.value?.status !== 'completed' && run.value?.status !== 'waiting_for_organizer')
 const visibleRun = computed(() => trip.value?.status === 'dissolved'
   || (serverIsPlanning.value && !isActive.value)
-  || (hasPublishedPlan.value && failedRun.value) ? null : run.value)
+  || (hasPublishedPlan.value && failedRun.value && (run.value?.target_version || 0) <= (publishedVersionCount.value || 0)) ? null : run.value)
 const planningStatus = computed<RunStatus | 'not_started' | 'submission_uncertain'>(() => {
   if (trip.value?.status === 'dissolved') return 'cancelled'
   if (serverIsPlanning.value) return isActive.value ? run.value?.status || 'running' : 'running'
@@ -248,7 +266,7 @@ watch(decisions, (records) => {
     const existing = decisionDrafts.value[decision.id]
     drafts[decision.id] = existing?.dirty && decision.status !== 'confirmed'
       ? existing
-      : { revision: decision.revision, text: decision.content || '', dirty: false }
+      : { revision: decision.revision, text: decision.content || '', selected: decision.selected_option_index ?? null, dirty: false }
   }
   decisionDrafts.value = drafts
 }, { flush: 'sync' })
@@ -259,6 +277,18 @@ function draftText(decision: DecisionRecord) {
   return decisionDrafts.value[decision.id]?.text ?? decision.content ?? ''
 }
 
+function draftSelection(decision: DecisionRecord): number | null {
+  if (pendingConsensus.value?.decisionId === decision.id) return pendingConsensus.value.payload.selected_option_index ?? null
+  return decisionDrafts.value[decision.id]?.selected ?? decision.selected_option_index ?? null
+}
+
+function selectDecisionOption(decision: DecisionRecord, selected: number) {
+  if (decisionInputsLocked.value || decisionAction.value || ['interpreting', 'confirmed'].includes(decision.status)) return
+  const existing = decisionDrafts.value[decision.id]
+  decisionDrafts.value[decision.id] = { revision: existing?.revision ?? decision.revision, text: draftText(decision), selected, dirty: true }
+  decisionUiError.value = ''
+}
+
 function draftIsStale(decision: DecisionRecord) {
   const draft = decisionDrafts.value[decision.id]
   return Boolean(draft?.dirty && draft.revision !== decision.revision)
@@ -266,6 +296,7 @@ function draftIsStale(decision: DecisionRecord) {
 
 function draftIsDirty(decision: DecisionRecord) {
   return draftText(decision).trim() !== (decision.content || '').trim()
+    || Boolean(decision.option_effects?.length) && draftSelection(decision) !== (decision.selected_option_index ?? null)
 }
 
 function updateDraft(decision: DecisionRecord, event: unknown) {
@@ -273,7 +304,7 @@ function updateDraft(decision: DecisionRecord, event: unknown) {
   const value = (event as { detail?: { value?: unknown } } | null)?.detail?.value
   if (typeof value !== 'string') return
   const existing = decisionDrafts.value[decision.id]
-  decisionDrafts.value[decision.id] = { revision: existing?.revision ?? decision.revision, text: value, dirty: true }
+  decisionDrafts.value[decision.id] = { revision: existing?.revision ?? decision.revision, text: value, selected: draftSelection(decision), dirty: true }
   decisionUiError.value = ''
 }
 
@@ -285,7 +316,7 @@ function adoptLatestDecision(decision: DecisionRecord) {
 
 function restoreSubmittedContent(decision: DecisionRecord) {
   if (decisionInputsLocked.value || decisionAction.value) return
-  decisionDrafts.value[decision.id] = { revision: decision.revision, text: decision.content || '', dirty: false }
+  decisionDrafts.value[decision.id] = { revision: decision.revision, text: decision.content || '', selected: decision.selected_option_index ?? null, dirty: false }
   decisionUiError.value = ''
 }
 
@@ -294,6 +325,7 @@ function canSubmitDecision(decision: DecisionRecord) {
   return !decisionInputsLocked.value && !decisionsRefreshing.value && !decisionAction.value
     && !draftIsStale(decision) && !['confirmed', 'interpreting'].includes(decision.status)
     && text.length > 0 && text.length <= 2000
+    && (!decision.option_effects?.length || draftSelection(decision) !== null)
 }
 
 async function fetchRoom(showLoading: boolean, epoch: number) {
@@ -306,7 +338,7 @@ async function fetchRoom(showLoading: boolean, epoch: number) {
     const loaded = await api.getTrip(requestedTrip)
     if (!isCurrentRoom(epoch, requestedTrip, requestedUser)) return false
     trip.value = loaded
-    if (loaded.status === 'dissolved') { pause(); stopRefreshing(); stopDecisionSession() }
+    if (loaded.status === 'dissolved') { pause(); pauseRevision(); stopRefreshing(); stopDecisionSession() }
     const owner = loaded.organizer_id === requestedUser
     const collecting = ['collecting', 'ready_to_plan'].includes(loaded.status)
     const [versionsResult, membersResult] = await Promise.allSettled([
@@ -334,13 +366,13 @@ async function fetchRoom(showLoading: boolean, epoch: number) {
     if (!isCurrentRoom(epoch, requestedTrip, requestedUser)) return false
     const message = caught instanceof Error ? caught.message : ''
     if ((caught instanceof ApiError && caught.statusCode === 403) || message.includes('还没有加入') || message.includes('没有加入')) {
-      pause(); stopRefreshing(); stopDecisionSession(); uni.removeStorageSync('currentTripId'); uni.showToast({ title: '你已不在这场旅行中', icon: 'none' })
+      pause(); pauseRevision(); stopRefreshing(); stopDecisionSession(); uni.removeStorageSync('currentTripId'); uni.showToast({ title: '你已不在这场旅行中', icon: 'none' })
       error.value = '你已不在这场旅行中。'
       setTimeout(() => { if (isCurrentRoom(epoch, requestedTrip, requestedUser)) uni.switchTab({ url: '/pages/travel/travel' }) }, 500)
       return false
     }
     if (caught instanceof ApiError && [401, 404].includes(caught.statusCode || 0)) {
-      pause(); stopRefreshing(); stopDecisionSession(); error.value = message; loading.value = false
+      pause(); pauseRevision(); stopRefreshing(); stopDecisionSession(); error.value = message; loading.value = false
       if (caught.statusCode === 401) currentUserId.value = ''
       return false
     }
@@ -423,10 +455,11 @@ async function submitConsensus(shownDecision: DecisionRecord) {
       return
     }
     if (decisionInputsLocked.value || decisionsRefreshing.value || ['confirmed', 'interpreting'].includes(current.status)) return
-    const accepted = await submitDecision(current.id, text, revision)
+    const selection = draftSelection(shownDecision)
+    const accepted = await submitDecision(current.id, text, revision, selection)
     if (!isCurrentRoom(epoch, requestedTrip, requestedUser)) return
     if (accepted) {
-      decisionDrafts.value[current.id] = { revision, text, dirty: false }
+      decisionDrafts.value[current.id] = { revision, text, selected: selection, dirty: false }
       await loadTrip(false)
     }
   } finally {
@@ -490,18 +523,26 @@ async function continueGeneration() {
   decisionUiError.value = ''
   try {
     if (!await loadTrip(false) || !isCurrentRoom(epoch, requestedTrip, requestedUser) || !canContinueGeneration.value) return
+    const baseVersion = publishedVersionCount.value!
     if (failedRun.value && !await confirmAction('重新发起生成？', runFailureMessage.value || '上一任务已经结束，是否按已确认安排重新生成？', '重新生成')) return
-    const pending = trip.value?.members.filter((member) => !member.submitted) || []
+    const pending = baseVersion === 0
+      ? trip.value?.members.filter((member) => !member.submitted) || []
+      : (await feedbackApi.getOverview(requestedTrip, baseVersion)).pending_member_ids
     let force = false
     if (pending.length) {
-      if (!await confirmAction(`还有 ${pending.length} 名成员未完成`, '确认跳过未提交成员，按已确认安排开始生成吗？未提交成员的需求不会进入本次规划。', '继续生成')) return
+      if (!await confirmAction(`还有 ${pending.length} 名成员未${baseVersion ? '反馈' : '完成'}`, baseVersion
+        ? '确认跳过这些成员本版的反馈，按已确认的小队结论生成下一版吗？'
+        : '确认跳过未提交成员，按已确认安排开始生成吗？未提交成员的需求不会进入本次规划。', '继续生成')) return
       force = true
     }
     if (!isCurrentRoom(epoch, requestedTrip, requestedUser)) return
     if (!await loadTrip(false) || !isCurrentRoom(epoch, requestedTrip, requestedUser) || !canContinueGeneration.value) return
+    if (publishedVersionCount.value !== baseVersion) { decisionUiError.value = '行程版本已更新，请核对新版本对应的讨论。'; return }
     // The planning controller also rechecks published versions and confirmations.
-    const accepted = await continueAfterDecisions(force)
+    const accepted = baseVersion === 0 ? await continueAfterDecisions(force) : await startRevision(baseVersion, force)
     if (accepted && isCurrentRoom(epoch, requestedTrip, requestedUser)) await loadTrip(false)
+  } catch (caught) {
+    if (isCurrentRoom(epoch, requestedTrip, requestedUser)) decisionUiError.value = caught instanceof Error ? caught.message : '暂时无法继续生成，请重新读取。'
   } finally {
     if (isCurrentRoom(epoch, requestedTrip, requestedUser)) preparingGeneration.value = false
   }
@@ -565,14 +606,14 @@ async function reconnectRoom() {
     currentUserId.value = user.id
   } catch (caught) {
     if (!pageVisible || epoch !== visibilityEpoch) return
-    currentUserId.value = ''; pause(); stopRefreshing(); stopDecisionSession()
+    currentUserId.value = ''; pause(); pauseRevision(); stopRefreshing(); stopDecisionSession()
     error.value = caught instanceof Error ? caught.message : '登录暂时不可用，请重新连接。'
     loading.value = false
     return
   }
   if (!await loadTrip(!trip.value) || !pageVisible || epoch !== visibilityEpoch) return
-  if (trip.value?.status !== 'dissolved' && myMember.value) await resume()
-  else pause()
+  if (trip.value?.status !== 'dissolved' && myMember.value) { await resume(); await resumeRevision() }
+  else { pause(); pauseRevision() }
   if (pageVisible && epoch === visibilityEpoch) startRefreshing()
 }
 
@@ -583,7 +624,7 @@ watch(() => run.value?.status, (status, previous) => {
 onShow(() => { pageVisible = true; visibilityEpoch += 1; void reconnectRoom() })
 function leaveRoom() {
   pageVisible = false; visibilityEpoch += 1
-  stopRefreshing(); pause(); stopDecisionSession()
+  stopRefreshing(); pause(); pauseRevision(); stopDecisionSession()
   roomRefreshing.value = false
   preparingGeneration.value = false
   decisionAction.value = ''
@@ -603,5 +644,6 @@ onPullDownRefresh(async () => {
 .dissolved-note{padding:26rpx;border-radius:28rpx;background:#edf0ed;color:#707a73;font-size:22rpx;line-height:1.55;text-align:center}
 .locked-note,.planning-copy{display:block;font-size:23rpx;line-height:1.65;color:#6d786f}.locked-note{margin-top:24rpx;padding:20rpx;background:#f1f5ee;border-radius:22rpx}.planning-card .card-head,.decisions-card .card-head{gap:16rpx;align-items:flex-start}.planning-card .badge,.decisions-card .badge{flex-shrink:0}.planning-failed{border:2rpx solid #efd8d0}.planning-error{display:block;margin-top:16rpx;font-size:23rpx;line-height:1.6;color:#b75f52;word-break:break-word}.planning-actions{display:grid;gap:14rpx;margin-top:24rpx}.planning-actions button{width:100%;min-height:82rpx;margin:0;padding:18rpx 24rpx;border-radius:24rpx;display:flex;align-items:center;justify-content:center;font-size:24rpx;line-height:1.4}.plan-button{background:#35a867;color:white;font-weight:800}.retry-button{background:#20352a;color:white;font-weight:800}.refresh-button{background:#eef5eb;color:#31503d}.primary[disabled],.planning-actions button[disabled]{opacity:.55}.validation-list{margin-top:20rpx;padding:20rpx;background:#fff8e9;border-radius:22rpx}.validation-item{display:block;font-size:22rpx;line-height:1.65;color:#8b652e}.validation-item+.validation-item{margin-top:10rpx}.validation-item.error{color:#b75f52}.decision-item{margin-bottom:20rpx;padding:22rpx;border-radius:24rpx;background:#f3f7ef}.decision-question{display:block;font-size:25rpx;font-weight:800;line-height:1.6;color:#20352a}.decision-option{display:block;margin-top:10rpx;font-size:23rpx;line-height:1.6;color:#6d786f}.decision-interpretation{display:block;margin-top:16rpx;padding-top:16rpx;border-top:1rpx solid #dce7d6;white-space:pre-wrap;font-size:23rpx;line-height:1.65;color:#31503d}.decision-confirmed{display:block;margin-top:12rpx;font-size:22rpx;font-weight:800;color:#35a867}
 .decisions-card>.planning-copy{margin-bottom:24rpx}.decision-original{margin-top:20rpx;padding:20rpx;border-radius:18rpx;background:white}.decision-heading{display:block;font-size:22rpx;font-weight:800;line-height:1.6;color:#31503d}.decision-text{display:block;margin-top:10rpx;font-size:23rpx;line-height:1.7;white-space:pre-wrap;word-break:break-word}.decision-progress{display:block;margin:18rpx 0;color:#946623;font-size:23rpx;line-height:1.6}.decision-input-heading{margin-top:22rpx}.decision-input{box-sizing:border-box;width:100%;min-height:150rpx;margin-top:12rpx;padding:20rpx;border:2rpx solid #d9e6d3;border-radius:20rpx;background:white;font-size:24rpx;line-height:1.65;color:#20352a}.decision-limit{display:block;margin-top:7rpx;text-align:right;color:#8b968f;font-size:19rpx}.decision-stale{padding:18rpx;margin-top:12rpx;border-radius:18rpx;background:#fff2da;color:#8b652e;font-size:22rpx;line-height:1.6}.decision-actions{display:grid;gap:12rpx;margin-top:18rpx}.decision-actions button,.decision-recover,.decision-stale button,.restore-draft{width:100%;min-height:72rpx;margin:0;padding:14rpx 20rpx;border-radius:20rpx;display:flex;align-items:center;justify-content:center;line-height:1.5;font-size:23rpx;background:#20352a;color:white}.decision-actions .confirm-interpretation{background:#35a867}.decision-stale button,.restore-draft{margin-top:14rpx;background:#e2ecdc;color:#31503d}.decision-recover{margin:18rpx 0}.decision-actions button[disabled],.decision-recover[disabled],.decision-stale button[disabled],.restore-draft[disabled]{opacity:.5}.continue-generation{margin-bottom:24rpx}
+.decision-option-button{display:block;width:100%;height:auto;margin:12rpx 0 0;padding:18rpx 20rpx;border:2rpx solid #d9e6d3;border-radius:20rpx;background:white;color:#31503d;font-size:23rpx;line-height:1.6;text-align:left;white-space:normal}.decision-option-button.selected{border-color:#35a867;background:#dff3d6;color:#215c38;font-weight:800}.decision-option-button[disabled]{opacity:.65}
 </style>
 

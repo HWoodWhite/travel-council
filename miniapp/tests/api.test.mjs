@@ -253,7 +253,8 @@ test('preference form compatibility preserves no record, a selected pace and a z
 
 const run = { request_id: 'planning-001', expected_version: 0, force: false }
 const consensus = { request_id: 'consensus-001', expected_revision: 0, content: '统一结论' }
-const confirmation = { plan_id: 'p1', expected_manual_revision: 0, direct_lock: true, acknowledged: true }
+const confirmation = { plan_id: 'p1', expected_manual_revision: 0, direct_lock: true, acknowledged: true,
+  acknowledged_warnings: true, warnings_token: 'reviewed-warning-snapshot' }
 const manual = { plan_id: 'p1', expected_manual_revision: 0, plan: { id: 'p1' } }
 const feedback = { plan_id: 'p1', decision: 'needs_changes', content: '下午放慢节奏', node_id: null }
 const interpretation = { question: '选择地点', options: ['A', 'B'], content: '选择A' }
@@ -266,6 +267,7 @@ const cases = [
   ['revise', () => sut.planApi.revise('t1', run), 'POST', '/api/trips/t1/revise', run],
   ['versions', () => sut.planApi.listVersions('t1'), 'GET', '/api/trips/t1/plans/versions'],
   ['version plan', () => sut.planApi.getVersion('t1', 2), 'GET', '/api/trips/t1/plans/versions/2'],
+  ['confirmation preview', () => sut.planApi.getConfirmationPreview('trip #1'), 'GET', '/api/trips/trip%20%231/confirmation-preview'],
   ['final confirmation', () => sut.planApi.confirm('t1', confirmation), 'POST', '/api/trips/t1/confirm', confirmation],
   ['complete manual plan', () => sut.planApi.updateCurrent('t1', manual), 'PUT', '/api/trips/t1/plans/current', manual],
   ['feedback submission', () => sut.feedbackApi.submit('t1', feedback), 'POST', '/api/trips/t1/feedback', feedback],
@@ -273,6 +275,8 @@ const cases = [
   ['versioned own feedback', () => sut.feedbackApi.getMine('t1', 1), 'GET', '/api/trips/t1/feedback/me?version=1'],
   ['feedback overview', () => sut.feedbackApi.getOverview('t1', 2), 'GET', '/api/trips/t1/feedback?version=2'],
   ['decision list', () => sut.decisionApi.list('t1'), 'GET', '/api/trips/t1/decisions'],
+  ['start versioned revision discussion', () => sut.decisionApi.startRevisionDiscussion('t/1', { request_id: 'discussion-001', expected_version: 1, force: false }), 'POST', '/api/trips/t%2F1/revision-discussion', { request_id: 'discussion-001', expected_version: 1, force: false }],
+  ['submit explicit decision selection', () => sut.decisionApi.submitConsensus('t1', 'd1', { ...consensus, selected_option_index: 0 }), 'POST', '/api/trips/t1/decisions/d1/consensus', { ...consensus, selected_option_index: 0 }],
   ['submit consensus', () => sut.decisionApi.submitConsensus('t1', 'd1', consensus), 'POST', '/api/trips/t1/decisions/d1/consensus', consensus],
   ['confirm interpretation', () => sut.decisionApi.confirm('t1', 'd1', { expected_revision: 1, acknowledged: true }), 'POST', '/api/trips/t1/decisions/d1/confirm', { expected_revision: 1, acknowledged: true }],
   ['catalog pagination', () => sut.catalogApi.listPois({ city: '香港', limit: 10, offset: 0 }), 'GET', '/api/catalog/pois?city=%E9%A6%99%E6%B8%AF&limit=10&offset=0'],
