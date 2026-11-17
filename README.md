@@ -115,6 +115,8 @@ backend/.venv/Scripts/python.exe -c "from zoneinfo import ZoneInfo; print(ZoneIn
 
 ## 5. 本地启动
 
+Windows 本地测试可直接双击根目录的 **[启动测试环境.cmd](启动测试环境.cmd)**：启动后端、构建当前代码并在微信开发者工具中打开新版小程序。首次依赖、工具设置、持久测试数据和错误排查见 [Windows 一键启动说明](docs/WINDOWS_TEST_START.md)。
+
 ### 5.1 后端
 
 ```bash

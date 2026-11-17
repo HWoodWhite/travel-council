@@ -35,4 +35,5 @@ backend/data/reset-backup/
 *.log
 tmp/
 .cache/
+.local-test/
 
