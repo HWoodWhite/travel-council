@@ -292,6 +292,11 @@ def test_online_lookup_requires_both_opt_in_and_key(setup, monkeypatch):
 @pytest.mark.parametrize("online_fails", [False, True])
 def test_configured_online_lookup_uses_existing_a_port_and_can_fall_back(setup, monkeypatch, online_fails):
     provider, context, catalog = setup
+    # Keep this test scoped to the missing required Disney lookup. The other
+    # local candidate is complete; local-ID enrichment has separate regressions.
+    origin = catalog.get_poi("mct:oriental-pearl")
+    catalog.import_catalog(CatalogImport(pois=[origin.model_copy(update={
+        "longitude": 121.50, "latitude": 31.24, "coordinate_system": "GCJ-02"})]))
     context.preferences[0].must_visit = ["上海迪士尼"]
     monkeypatch.setenv("B_PLANNER_ALLOW_ONLINE", "1")
     monkeypatch.setenv("AMAP_WEB_SERVICE_KEY", "not-a-real-key")

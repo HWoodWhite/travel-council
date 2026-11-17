@@ -27,7 +27,7 @@ class CatalogService:
                     fresh_ticket = (poi.ticket_checked_on is not None
                                     and 0 <= (today - poi.ticket_checked_on).days <= 30
                                     and 0 <= (actual_day - today).days <= 30)
-                    if poi.ticket_cny is not None and fresh_ticket:
+                    if poi.category != "meal" and node.type != "meal" and poi.ticket_cny is not None and fresh_ticket:
                         facts.node_ticket_cny[node.id] = poi.ticket_cny
                     rule = poi.opening
                     assessment = opening_for_date(poi, actual_day, today=today)

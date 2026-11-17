@@ -15,7 +15,7 @@ from ..schemas.planning_data import (
     PlanningDataRequest, PlanningDataBundle, PlaceResolution, DataIssue, LegResult,
 )
 from .amap_catalog import MapDataError
-from .map_data_service import MapDataService
+from .map_data_service import MapDataService, matching_identity
 from .opening_service import opening_for_date
 
 
@@ -33,6 +33,42 @@ class PlanningDataService:
     def _canonical_poi(self, poi):
         return self.catalog.get_poi(self.data.canonical_id(poi.id)) or poi
 
+    @staticmethod
+    def _has_map_coordinates(poi):
+        return poi.longitude is not None and poi.latitude is not None and poi.coordinate_system == "GCJ-02"
+
+    def _complete_selected(self, query, selected):
+        if selected.provider == "amap" and selected.provider_id:
+            enriched = self.maps.enrich_poi(selected.id, selected.provider_id)
+            return PlaceResolution(key=query.key, query=query.query, city=query.city, status="resolved",
+                                   selected=enriched, candidates=[enriched], match_basis="existing_provider_id")
+        found = self.maps.search(query.city, selected.name, max_pages=1)
+        suggestions = {self._canonical_poi(p).id: self._canonical_poi(p) for p in found
+                       if p.city == query.city and p.category in query.categories and self._has_map_coordinates(p)}
+        matches = [p for p in suggestions.values() if p.provider == "amap" and p.provider_id and matching_identity(selected, p)
+                   and self.data.canonical_id("amap:" + p.provider_id) in {selected.id, "amap:" + p.provider_id}]
+        if len(matches) == 1:
+            basis = "unique_exact_name_or_alias_and_compatible_geography"
+            enriched = self.maps.enrich_poi(selected.id, matches[0].provider_id, match_basis=basis)
+            return PlaceResolution(key=query.key, query=query.query, city=query.city, status="resolved",
+                                   selected=enriched, candidates=[enriched], match_basis=basis)
+        return PlaceResolution(key=query.key, query=query.query, city=query.city,
+                               status="ambiguous" if suggestions else "not_found",
+                               candidates=list(suggestions.values())[:8],
+                               match_basis="local_selection_requires_provider_identity_confirmation")
+
+    @staticmethod
+    def _planning_view(poi, today, target_day):
+        def fresh_review(day):
+            return day is not None and 0 <= (today.date() - day).days <= 30 and 0 <= (target_day - today.date()).days <= 30
+        reference_fresh = (poi.reference_cost_cny is not None and poi.reference_cost_source is not None
+                           and poi.reference_cost_observed_at is not None
+                           and 0 <= (today - poi.reference_cost_observed_at).total_seconds() <= 86400)
+        return poi.model_copy(update={
+            "ticket_cny": poi.ticket_cny if poi.category != "meal" and fresh_review(poi.ticket_checked_on) else None,
+            "reference_cost_cny": poi.reference_cost_cny if poi.category == "meal" and reference_fresh else None,
+        })
+
     def resolve(self, query, *, allow_online=False):
         """Exact names or explicit selection only; fuzzy hits remain suggestions."""
         candidates = self.catalog.list_pois(query.city, keyword=query.query, limit=200)
@@ -43,17 +79,24 @@ class PlanningDataService:
                 raise MapDataError("选定地点不在目录，请先查询候选", code="invalid_selection")
             if selected is None or selected.city != query.city or selected.category not in query.categories:
                 raise MapDataError("选定地点的城市或类别与本次请求不符", code="invalid_selection")
+            if allow_online and not self._has_map_coordinates(selected):
+                return self._complete_selected(query, selected)
             return PlaceResolution(key=query.key, query=query.query, city=query.city, status="resolved",
                                    selected=selected, candidates=[selected], match_basis="explicit_selection")
         canonical = {self._canonical_poi(p).id: self._canonical_poi(p) for p in candidates if p.category in query.categories}
         exact = [p for p in canonical.values() if normalized_name(query.query) in {normalized_name(p.name), *map(normalized_name, p.aliases)}]
-        if allow_online and (len(exact) != 1 or not exact[0].longitude):
+        if allow_online and len(exact) == 1 and not self._has_map_coordinates(exact[0]):
+            return self._complete_selected(query, exact[0])
+        if allow_online and (len(exact) != 1 or not self._has_map_coordinates(exact[0])):
             found = self.maps.search(query.city, query.query, max_pages=1)
             for poi in found:
                 if poi.city == query.city and poi.category in query.categories:
                     poi = self._canonical_poi(poi)
                     canonical[poi.id] = poi
             exact = [p for p in canonical.values() if normalized_name(query.query) in {normalized_name(p.name), *map(normalized_name, p.aliases)}]
+            local_missing = [p for p in exact if p.provider != "amap" and not self._has_map_coordinates(p)]
+            if len(local_missing) == 1:
+                return self._complete_selected(query, local_missing[0])
         viable = [p for p in exact if p.longitude is not None and p.latitude is not None]
         # A name-only MCT duplicate is not silently merged with a mapped entity.
         if len(exact) == 1 and len(viable) == 1:
@@ -87,6 +130,9 @@ class PlanningDataService:
                 if time.monotonic() > deadline:
                     raise MapDataError("本次供数时间预算已用完", code="time_budget", retryable=True)
                 resolution = self.resolve(query, allow_online=request.allow_online)
+                now = datetime.now(ZoneInfo("Asia/Shanghai"))
+                target_day = query.visit_date or request.visit_date
+                resolution.candidates = [self._planning_view(p, now, target_day) for p in resolution.candidates]
                 if resolution.status == "resolved":
                     poi = resolution.selected
                     if request.allow_online and poi.provider == "amap" and poi.provider_id:
@@ -96,20 +142,22 @@ class PlanningDataService:
                             issue(error.code, str(error), place=query.key, field="details", blocking=False, retryable=error.retryable)
                     assessment = opening_for_date(poi, query.visit_date or request.visit_date)
                     resolution.opening = assessment
-                    today = datetime.now(ZoneInfo("Asia/Shanghai")).date()
-                    target_day = query.visit_date or request.visit_date
+                    # Details may have been observed after resolve() finished.
+                    now = datetime.now(ZoneInfo("Asia/Shanghai"))
                     def fresh_review(day):
-                        return day is not None and 0 <= (today - day).days <= 30 and 0 <= (target_day - today).days <= 30
+                        return day is not None and 0 <= (now.date() - day).days <= 30 and 0 <= (target_day - now.date()).days <= 30
+                    view = self._planning_view(poi, now, target_day)
                     qualities = {"coordinates": "provider_reported" if poi.longitude is not None else "unknown",
                                  "opening": assessment.quality,
-                                 "ticket": "maintained" if poi.ticket_cny is not None and fresh_review(poi.ticket_checked_on) else "unknown",
+                                 "ticket": "not_applicable" if poi.category == "meal" else "maintained" if view.ticket_cny is not None else "unknown",
+                                 "reference_cost": "provider_reported" if view.reference_cost_cny is not None else "unknown" if poi.category == "meal" else "not_applicable",
                                  "suggested_minutes": "project_suggestion" if poi.suggested_minutes is not None else "unknown",
                                  "indoor_walking": "maintained" if poi.walking_minutes is not None and fresh_review(poi.walking_checked_on) else "unknown",
                                  "accessibility": "unknown", "dietary": "unknown", "reservation": "unknown"}
                     resolution.field_quality = qualities
                     # The planning view must not expose an expired price as current.
                     # Keep the historical value in the catalog, not as an actionable quote.
-                    resolution.selected = poi if qualities["ticket"] != "unknown" else poi.model_copy(update={"ticket_cny": None})
+                    resolution.selected = view
                     resolution.candidates = [resolution.selected]
                     for field, quality in qualities.items():
                         if quality == "unknown":

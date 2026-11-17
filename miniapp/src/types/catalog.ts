@@ -51,6 +51,9 @@ export interface Poi {
   timezone: string
   ticket_cny: number | null
   ticket_checked_on: string | null
+  reference_cost_cny: number | null
+  reference_cost_observed_at: string | null
+  reference_cost_source: CatalogEvidence | null
   suggested_minutes: number | null
   walking_minutes: number | null
   walking_checked_on: string | null

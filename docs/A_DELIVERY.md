@@ -2,11 +2,11 @@
 
 | 项目 | 内容 |
 |---|---|
-| 文档版本 | 1.2 |
-| 更新日期 | 2026-11-16 |
-| 交付分支 | `feat/a-data-storage` |
-| 变更入口 | [PR #2](https://github.com/ljllynn126/travel-council/pull/2) |
-| 业务后端基线 | 已包含 `8f1e804`；用户、旅行及业务流程沿用既有实现 |
+| 文档版本 | 1.3 |
+| 更新日期 | 2026-11-17 |
+| 交付分支 | `feat/live-planning`；目标集成分支 `integration/abcd` |
+| 变更入口 | 本轮基于 B 的 `277e42e`；原始 A 交付见 [PR #2](https://github.com/ljllynn126/travel-council/pull/2) |
+| 业务后端基线 | `integration/abcd` @ `277e42e` |
 | 接口版本 | `PlanningDataRequest` / `PlanningDataBundle`：schema_version=1 |
 | 数据库版本 | schema_migrations 1–5 |
 | 接收对象 | B：规划服务；D：小程序前端；后端维护与集成人员 |
@@ -125,7 +125,7 @@ PlanningDataService(repository, client=None).prepare_for_run(trip_id, run_id, re
 | city / query | 城市必填，名称2–80字；支持已维护别名 |
 | categories | 默认attraction/museum/park；餐饮、住宿、交通及other需按场景显式传入 |
 | selected_poi_id | 已明确选择的目录ID；城市和类别必须匹配 |
-| required_fields | 默认coordinates/opening；支持ticket、suggested_minutes、indoor_walking、accessibility、dietary、reservation |
+| required_fields | 默认coordinates/opening；支持ticket、reference_cost、suggested_minutes、indoor_walking、accessibility、dietary、reservation |
 | legs | 最多30条明确有向路段；端点引用不同key，相同条件不能重复 |
 | mode | walking/driving/transit；rail返回unsupported |
 | service_date / departure_time | 路段可覆盖日期；HH:mm仅支持公交查询。步行/驾车不支持指定未来出发时刻 |
@@ -133,6 +133,19 @@ PlanningDataService(repository, client=None).prepare_for_run(trip_id, run_id, re
 | max_requests | 默认20、上限50；重试计数，同时受客户端和同库预算限制 |
 
 required_fields应来自业务约束。删除必需字段以获得ready，不构成业务约束已满足的证明。
+
+`selected_poi_id`只确定本地实体，不保证字段完整。在线模式下缺少GCJ-02坐标时，已有高德ID的记录按ID补详情；未关联高德的记录按名称查询。仅唯一的精确名称/已有别名、城市与类别一致，且已有省区和地址信息不冲突时自动补全；保留本地ID，记录高德关联及匹配依据。地址比较忽略括号内的地铁/步行导航提示，原文保留。同名多实体、地址冲突或仅模糊命中返回候选，不自动选第一项。详情身份与搜索结果不符时拒绝写入。离线模式不触发补全。
+
+### 4.2.1 餐饮参考消费增量契约
+
+Poi增加可空字段`reference_cost_cny`、`reference_cost_observed_at`、`reference_cost_source`，分别为CNY/人的参考消费、含时区的采集时间和Evidence来源。旧记录缺字段时默认null，JSON存储不需要新增数据库迁移。D的目录类型同步增加这些字段。
+
+- 仅餐饮POI解析高德v3的`biz_ext.cost`或v5的`business.cost`；非正数、空值、非法值和非有限数均按未知处理。该值不写入`ticket_cny`。
+- 规划供数视图只提供有来源且24小时内采集的餐饮参考消费，过期保持null；历史值保留在目录。新详情缺少价格时清除旧参考值，不使用新观察时间为旧价格续期。
+- B的generate、repair及deterministic输入已改读独立字段；餐馆节点标为meal，参考金额标estimated，描述保留来源和查询时间。旧餐馆门票值不回退成参考消费，C事实适配也不将其当核实门票。
+- 无价格或未选定餐馆时保留未知；参考消费不证明未来账单、预约、饮食或过敏要求得到满足。
+
+搜索、周边和详情缓存键升级到v2，避免旧解析缓存遮蔽新增字段；原冻结任务证据不改写。同一任务重新取证仍须增加revision，已生成计划需重新生成或修订才会使用新数据。
 
 ### 4.3 返回模型
 
@@ -237,7 +250,7 @@ review-opening只录入未来30天内的指定日期；link只用于已核实实
 
 ## 8. 验证与已知限制
 
-2026-11-16验证记录为后端124项通过，目录离线6项、供数离线4项通过；2026-11-13受控真实联网7项检查通过。网络失败、重试、缺失值及具体参数见 [测试报告](A_TEST_REPORT.md)。
+2026-11-17在277e42e基线上完成285项后端回归（新增38项）、目录离线6项、供数离线4项及前端类型检查。真实高德最终复测6次请求成功，包含本地ID补全、步行和餐馆参考消费；重复查询命中缓存。历史记录、失败过程与本轮验证范围见 [测试报告](A_TEST_REPORT.md)。
 
 | 限制 | 集成要求 |
 |---|---|

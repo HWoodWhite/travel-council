@@ -7,7 +7,7 @@ from pydantic import Field, model_validator, field_validator
 from .catalog import CatalogModel, Poi, Route, normalize_city
 
 
-RequiredField = Literal["coordinates", "opening", "ticket", "suggested_minutes", "indoor_walking", "accessibility", "dietary", "reservation"]
+RequiredField = Literal["coordinates", "opening", "ticket", "reference_cost", "suggested_minutes", "indoor_walking", "accessibility", "dietary", "reservation"]
 
 
 class PlaceQuery(CatalogModel):

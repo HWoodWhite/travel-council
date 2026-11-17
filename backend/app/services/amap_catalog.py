@@ -4,6 +4,7 @@ API keys are read from the environment and never saved in catalog evidence.
 """
 from datetime import date, datetime
 from math import ceil
+from math import isfinite
 import time
 from zoneinfo import ZoneInfo
 
@@ -132,12 +133,28 @@ class AmapCatalogClient:
                     inferred = "park"
                 elif any(word in type_name for word in ("游乐场", "主题公园", "娱乐场")) or typecode.startswith("0805"):
                     inferred = "attraction"
+                business = item.get("business") or item.get("biz_ext") or {}
+                reference = None
+                if inferred == "meal" and isinstance(business, dict):
+                    try:
+                        value = business.get("cost")
+                        amount = float(value) if isinstance(value, (str, int, float)) and not isinstance(value, bool) else None
+                        # Provider zero/empty values are not evidence of a free meal.
+                        if amount is not None and isfinite(amount) and amount > 0:
+                            reference = amount
+                    except (TypeError, ValueError):
+                        pass
+                reference_source = Evidence(url=SEARCH_DOC, checked_on=today,
+                                            note="高德餐饮POI参考人均消费，非门票、非确定账单") if reference is not None else None
                 result.append(Poi(
                     id="amap:" + item["id"], name=item["name"], city=normalized_city, category=inferred,
                     province=item.get("pname") if isinstance(item.get("pname"), str) else None,
                     district=district, adcode=item.get("adcode") if isinstance(item.get("adcode"), str) else None,
                     provider="amap", provider_id=item["id"],
                     observed_at=datetime.now(ZoneInfo("Asia/Shanghai")),
+                    reference_cost_cny=reference,
+                    reference_cost_observed_at=datetime.now(ZoneInfo("Asia/Shanghai")) if reference is not None else None,
+                    reference_cost_source=reference_source,
                     parent_poi_id="amap:" + item["parent"] if isinstance(item.get("parent"), str) and item["parent"] else None,
                     address=address if isinstance(address, str) and address.strip() else None,
                     longitude=longitude, latitude=latitude, coordinate_system="GCJ-02",
@@ -183,6 +200,11 @@ class AmapCatalogClient:
         pois[0].sources = [Evidence(url="https://lbs.amap.com/api/webservice/guide/api-advanced/newpoisearch",
                                    checked_on=datetime.now(ZoneInfo("Asia/Shanghai")).date(),
                                    note="高德POI 2.0详情；保留营业原文，不从人均消费推断门票")]
+        if pois[0].reference_cost_cny is not None:
+            pois[0].reference_cost_source = Evidence(
+                url="https://lbs.amap.com/api/webservice/guide/api-advanced/newpoisearch",
+                checked_on=pois[0].reference_cost_observed_at.date(),
+                note="高德餐饮POI 2.0 business.cost参考人均消费，非门票、非确定账单")
         return pois[0]
 
     def walking_route(self, origin: Poi, destination: Poi):

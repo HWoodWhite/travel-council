@@ -22,7 +22,8 @@ class CatalogRepository:
                         old = Poi.model_validate_json(row[0])
                         fields = ("address", "longitude", "latitude", "coordinate_system", "opening", "date_reviews", "opening_hours_text",
                                   "ticket_cny", "ticket_checked_on", "walking_minutes", "walking_checked_on", "suggested_minutes", "adcode", "district", "category", "tags",
-                                  "observed_at", "details_observed_at", "aliases", "parent_poi_id", "entrance_location", "exit_location")
+                                  "observed_at", "details_observed_at", "aliases", "parent_poi_id", "entrance_location", "exit_location",
+                                  "reference_cost_cny", "reference_cost_observed_at", "reference_cost_source")
                         changes = {key: getattr(old, key) for key in fields if getattr(old, key) is not None}
                         if old.provider == "amap":
                             changes.update(provider=old.provider, provider_id=old.provider_id, city=old.city)

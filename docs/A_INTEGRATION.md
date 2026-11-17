@@ -2,10 +2,10 @@
 
 | 项目 | 内容 |
 |---|---|
-| 文档版本 / 日期 | 1.2 / 2026-11-16 |
+| 文档版本 / 日期 | 1.3 / 2026-11-17 |
 | 适用对象 | 规划服务开发、前端开发、后端集成人员 |
-| 交付分支 / 变更入口 | feat/a-data-storage / [PR #2](https://github.com/ljllynn126/travel-council/pull/2) |
-| 业务后端基线 | 已包含8f1e804；既有接口参考[C_BACKEND_HANDOFF](C_BACKEND_HANDOFF.md) |
+| 交付分支 / 变更入口 | feat/live-planning；原始交付见[PR #2](https://github.com/ljllynn126/travel-council/pull/2) |
+| 业务后端基线 | integration/abcd @ 277e42e；既有接口参考[C_BACKEND_HANDOFF](C_BACKEND_HANDOFF.md) |
 | 契约来源 | schemas/catalog.py、schemas/planning_data.py、Swagger /docs |
 | 技术设计 / 验证 | [A_DELIVERY](A_DELIVERY.md) / [A_TEST_REPORT](A_TEST_REPORT.md) |
 
@@ -37,7 +37,7 @@ backend/.venv/Scripts/python.exe -c "from zoneinfo import ZoneInfo; print(ZoneIn
 
 时区验证预期输出Asia/Shanghai。依赖清单已包含tzdata；Windows或精简环境缺少系统IANA数据库时，由该包提供时区数据。已有环境需要重新安装更新后的requirements，并重启后端/校验进程。应使用同一个虚拟环境解释器安装和启动，不能只向系统Python安装依赖。依据见[Python zoneinfo文档](https://docs.python.org/3/library/zoneinfo.html#data-sources)。
 
-backend/.env不存在时从backend/.env.example复制；保留已有配置。开发登录使用AUTH_DEV_MODE=1。AMAP_WEB_SERVICE_KEY仅用于后端在线采集；PLANNING_PROVIDER留空时未配置规划器，真实生成返回503；当前交付基线仅实现mock固定模板装配。B规划器的配置约定及启用前提见第3.1节。
+backend/.env不存在时从backend/.env.example复制；保留已有配置。开发登录使用AUTH_DEV_MODE=1。AMAP_WEB_SERVICE_KEY仅用于后端在线采集；PLANNING_PROVIDER留空时未配置规划器，真实生成返回503；当前集成基线已支持mock和b，B内部支持deterministic/deepseek。在线供数还须设置B_PLANNER_ALLOW_ONLINE=1，模型模式不自动开启地图查询。配置约定见第3.1节。
 
 数据库默认backend/data/travel_council.db。自定义TRAVEL_COUNCIL_DB_PATH建议采用绝对路径，使CLI与后端指向同一文件。
 
@@ -49,7 +49,7 @@ backend/.venv/bin/python scripts/check_planning_data.py
 backend/.venv/bin/python -m pytest backend/tests -q
 ```
 
-前两项默认使用.cache独立库，预期目录6项、供数4项检查通过。最近后端回归为124项通过，1项依赖弃用提示；详见测试报告。这些命令不要求地图Key。
+前两项默认使用.cache独立库，预期目录6项、供数4项检查通过。最新回归结果与条件见测试报告。这些命令不要求地图Key。
 
 ### 2.3 开发库初始化与服务启动
 
@@ -86,7 +86,7 @@ PlanningProvider定义在services/planning_port.py，包含generate、repair、i
 | A+B+C确定性联调 | b | deterministic | 由B规划器执行确定性生成；用于验证供数、生成、反馈、修订、确认链路 |
 | 模型规划效果验收 | b | deepseek | 同一B适配器调用模型；需另行完成B要求的密钥与环境配置 |
 
-以上为约定的选择规则，不是当前基线已完成B装配的声明。本交付基线的business_service只装配mock，尚未包含B规划器；此时设置b不会自动启用B，也不会自动退回Mock。接入B的装配实现及文档后再启用后两种模式，修改环境配置后重启后端/worker。未配置或不支持的规划器应显式失败，不得以Mock冒充B或真实模型结果。B负责外层装配和内部后端切换，A保持数据接口与数据来源规则一致，不按规划模式切换成演示数据。
+当前集成基线已实现上述装配。修改环境配置后重启后端/worker；未配置或不支持的规划器显式失败，不得以Mock冒充B或真实模型结果。B负责外层装配和内部后端切换，A保持数据接口与数据来源规则一致，不按规划模式切换成演示数据。
 
 ```python
 from app.repositories import sqlite_repository
@@ -114,6 +114,12 @@ def prepare_planning_data(context, payload):
 - 将实际地点ID写入Plan.nodes的poi_id，保留sources、quality、日期及缺失提示。给模型的结构化数据可用model_dump(mode="json")。
 - 同任务同请求返回原包；显式重新取证增加revision。业务版本、存储修订号和取证revision分别管理。
 
+本地ID缺坐标也会在线补全，B无需移除ID来触发查询。仅精确身份且地区/地址兼容的唯一候选自动关联；其他结果返回ambiguous/not_found。已有高德关联优先按ID查询。使用有效缓存时external_requests可以为0；验证联网链路应使用独立库的无坐标输入，并检查查询记录、输出坐标及交通结果。
+
+餐馆查询使用categories=["meal"]。泛化“餐厅”查询返回候选，不代表已选中具体餐馆；B将候选传给规划器并以真实ID落到用餐节点。候选也执行价格时效与来源检查。餐馆的reference_cost_cny为参考人均消费，禁止回退读取ticket_cny；新字段及兼容规则见[A_DELIVERY 4.2.1](A_DELIVERY.md#421-餐饮参考消费增量契约)。
+
+当前B仍按候选顺序查询相邻交通，且每包max_requests=12。十个未补全地点可能需要超过12次搜索、详情和路线调用；应分阶段控制候选数并按预算查询。必须继续核对最终计划的路段顺序、日期/出发时间和模型输入是否使用对应结果，不能以“调用过高德”代替整趟时序验收。
+
 完整参数、限制与issues定义见[A_DELIVERY第4节](A_DELIVERY.md#4-内部规划供数契约)。请求样例位于contracts/examples/planning-data-request.json，日期需匹配实际任务。
 
 ### 3.3 费用字段契约
@@ -121,6 +127,7 @@ def prepare_planning_data(context, payload):
 | 数据 | 0 | null | 有效性与使用要求 |
 |---|---|---|---|
 | Poi.ticket_cny | 有依据的该项基础门票免费 | 未知或在当前规划视图中过期 | 仅field_quality.ticket=maintained时作为当前核实票价；收费特展/优惠/预约不在基础票价内 |
+| Poi.reference_cost_cny | 不能作为免费用餐证明；供应商0值不采作报价 | 无参考价、无来源或已过期 | CNY/人，须保留reference_cost_observed_at及reference_cost_source；仅参考，B标estimated，不能作为确定账单 |
 | Route.cost_cny / alternatives.cost_cny | 数据源明确的该路段零费用 | 未获得费用 | 保留quality；estimated只显示预计费用，不作为未来免费保证 |
 | 步行路段cost_cny | 不收公共交通票价 | 不用0补其他未知成本 | 不包含景点门票、接驳、停车、排队等其他费用 |
 
@@ -157,7 +164,7 @@ else:
 
 该示例输出已知小计15元、未知1项、总价未知、预算结论未确定；若预算改为10元，则仅已核实部分已超支。页面应列出未知项目及归属，而非只给一个缺失数量。
 
-既有Plan/TimelineNode费用字段为数值，estimated_cost还保留默认0，无法直接表达null；现有Validator也未接入费用完整性。B/C需要共同扩展并对齐草案与费用汇总契约，再决定硬预算未知时的业务流转；不得将A的未知金额静默转换为0。可选费用缺失不一定阻塞A供数，但仍不构成预算满足的证明。A继续返回逐项金额、质量与问题，不新增一个脱离实际排程和费用范围的“整趟总价”。
+既有Plan/TimelineNode的estimated_cost仍为数值，必须结合cost_status读取；unknown不能展示为免费。C按事实重新归类费用并保留费用不完整和估算提示；餐饮参考消费不会成为核实门票。可选费用缺失不一定阻塞A供数，但仍不构成预算满足的证明。A继续返回逐项金额、质量与问题，不新增一个脱离实际排程和费用范围的“整趟总价”。
 
 目录HTTP接口可保留历史票价及ticket_checked_on，不能仅凭数字判断是否仍有效。新的统一供数结果会将不可用票价归一化为null，原始目录不被改写。既有冻结包维持原证据，消费时仍需检查field_quality和issues；重取证增加revision。
 
@@ -193,7 +200,7 @@ else:
 
 ### 3.5 待核实草案与确认边界
 
-待核实草案进入集成试做；最终确认条件仍待业务契约确定。以下区分供数结果、规划展示和业务确认，不能把A.status改名为业务计划状态，或通过将blocking改为false来取得ready。
+集成版本已支持待核实提醒和确认前展示/二次知情流程；该业务行为不将未知事实升级为已核实。以下区分供数结果、规划展示和业务确认，不能把A.status改名为业务计划状态，或通过将blocking改为false来取得ready。
 
 | 问题组 | 规划阶段处理 | 核实要求 |
 |---|---|---|
@@ -210,9 +217,7 @@ else:
 
 草案至少应向D暴露“待核实”标记、问题列表、影响地点/路段/日期、费用范围与完整性，并保留bundle_id、run_id和revision等证据引用。具体Plan字段、存储和HTTP返回由B/C/D共同对齐；上述为消费要求，不是当前A或业务API已新增字段。补证后重新生成/修订并校验，不覆盖原冻结包。
 
-当前Plan要求节点时间和数值费用，业务流程没有独立的待核实草案标记；仅向warnings增加文字，无法完整表达未知费用和待验证时序。现有confirm_plan也未依据A供数问题设置最终确认门槛。接入前必须完成B/C草案契约和校验接线，不能将现有“能确认”视为这项新规则已落实。
-
-最终确认的未决项为：哪些未知项可随计划确认、由谁确认、是否要求明确知情以及补证/重校验后如何流转。建议在该规则确定前仅验收草案展示、反馈和修订；待核实草案不计入“已完成最终确认策略”的验收结果。该建议不改写现有业务状态机，也不把尚未确定的门槛记为已实现。
+当前Plan仍要求数值费用，必须结合节点cost_status、计划cost_warnings/budget_status读取；未知项的数值占位不能展示为免费。最终确认沿用C的提醒确认与业务权限流程，正式微信登录、多人同时操作和真机访问仍需联合验收；确认成功不代表预约、未来营业或交通预测已获保证。
 
 ### 3.6 事实校验边界
 
@@ -286,6 +291,6 @@ else:
 | 缺图片或介绍 | 页面可继续展示基础行程并有空态，不编造图文 |
 | 多问题共存、草案修订及重取证 | 遍历所有issues；保留原冻结包，新revision明确；最终确认按后续对齐的策略单独验证 |
 
-在线验收须配置后端Key，执行 `backend/.venv/bin/python scripts/check_planning_data.py --online`，最多18次尝试。结果按查询日期及供应商实际返回判断，不要求复现固定分钟数。真实模型、正式小程序/真机及多人联合验收未包含在现有124项后端回归结论中。
+在线验收须配置后端Key，执行 `backend/.venv/bin/python scripts/check_planning_data.py --online`，最多18次尝试。结果按查询日期及供应商实际返回判断，不要求复现固定分钟数。真实模型、正式小程序/真机及多人联合验收不能由后端回归通过推定。
 
 集成提交需附所用基线、接口变更、验证结果及未解决问题。数据或存储问题定位到对应服务/仓库层；规划输出、前端展示与共享业务契约分别由对应模块维护者处理。

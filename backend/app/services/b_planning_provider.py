@@ -77,7 +77,8 @@ SYSTEM_PROMPT = (
     "给定地点中 id=null 的条目是用户指定但未核实的地点，必须按原名称和给定城市保留，"
     "poi_id=null，不得伪造地点ID、地址、票价、营业时间或声称该安排可实际执行。"
     "用餐节点（type=meal）应优先使用给定地点中 category=meal 的餐馆（用其 id 与名称），"
-    "其 ticket_cny 仅作参考人均消费、不代表确定账单；没有可用餐馆时 title 用「餐厅待选」或「用餐自由安排」，"
+    "其 reference_cost_cny 是有来源的参考人均消费、不代表确定账单；ticket_cny 不用于餐饮。"
+    "没有可用餐馆时 title 用「餐厅待选」或「用餐自由安排」，"
     "poi_id=null 且 estimated_cost=0。"
 )
 
@@ -143,7 +144,7 @@ class DeterministicPlanner:
             for slot in range(min(slots, len(local))):
                 poi = local[cursor[city] % len(local)]
                 cursor[city] += 1
-                ticket = poi.get("ticket_cny")
+                ticket = poi.get("reference_cost_cny") if poi.get("category") == "meal" else poi.get("ticket_cny")
                 cost = float(ticket) if ticket is not None else 0.0
                 if ticket is None:
                     unknown_nodes += 1
@@ -154,7 +155,7 @@ class DeterministicPlanner:
                 nodes.append({
                     "id": f"n{day_number}-{slot + 1}",
                     "poi_id": poi.get("id"),
-                    "type": "poi",
+                    "type": "meal" if poi.get("category") == "meal" else "poi",
                     "city": city,
                     "title": poi.get("name"),
                     "start_time": self._clock(begin),
@@ -610,25 +611,31 @@ class BPlanningProvider:
                 result.append(text)
         return result[:20]
 
-    def _spec(self, context: PlanningInput, bundle: PlanningDataBundle, pois: list) -> dict:
-        entries = [{
+    @staticmethod
+    def _poi_entry(poi) -> dict:
+        source = getattr(poi, "reference_cost_source", None)
+        stamp = getattr(poi, "reference_cost_observed_at", None)
+        return {
             "id": poi.id,
             "name": poi.name,
             "city": poi.city,
             "category": poi.category,
-            "ticket_cny": getattr(poi, "ticket_cny", None),
+            "address": getattr(poi, "address", None),
+            "ticket_cny": getattr(poi, "ticket_cny", None) if poi.category != "meal" else None,
+            "reference_cost_cny": getattr(poi, "reference_cost_cny", None) if poi.category == "meal" else None,
+            "reference_cost_observed_at": stamp.isoformat() if stamp else None,
+            "reference_cost_source": source.model_dump(mode="json") if hasattr(source, "model_dump") else source,
             "suggested_minutes": getattr(poi, "suggested_minutes", None),
-        } for poi in pois] + self._unverified_entries(context, bundle)
-        meal_seen = set()
+        }
+
+    def _spec(self, context: PlanningInput, bundle: PlanningDataBundle, pois: list) -> dict:
+        entries = [self._poi_entry(poi) for poi in pois] + self._unverified_entries(context, bundle)
+        meal_seen = {p["id"] for p in entries}
         for place in bundle.places:
             for poi in list(place.candidates or []):
                 if poi.category == "meal" and poi.id not in meal_seen:
                     meal_seen.add(poi.id)
-                    entries.append({
-                        "id": poi.id, "name": poi.name, "city": poi.city,
-                        "category": "meal", "ticket_cny": getattr(poi, "ticket_cny", None),
-                        "suggested_minutes": None,
-                    })
+                    entries.append(self._poi_entry(poi))
         return {
             "trip": self._trip_brief(context),
             "target_version": context.target_version,
@@ -710,7 +717,10 @@ class BPlanningProvider:
                 node["title"] = meta["name"]
                 node["city"] = meta["city"]
                 if meta.get("category") == "meal":
-                    ref = meta.get("ticket_cny")
+                    node["type"] = "meal"
+                    node["description"] = "\n".join(line for line in (node.get("description") or "").splitlines()
+                                                       if not line.startswith("参考人均约 "))
+                    ref = meta.get("reference_cost_cny")
                     if ref is None:
                         node["estimated_cost"] = 0.0
                         node["cost_status"] = "unknown"
@@ -719,6 +729,10 @@ class BPlanningProvider:
                         node["estimated_cost"] = float(ref)
                         node["cost_status"] = "estimated"
                         reference_items.append((node["title"], float(ref)))
+                        source = meta.get("reference_cost_source") or {}
+                        stamp = meta.get("reference_cost_observed_at") or "未提供"
+                        note = f"参考人均约 {float(ref):.2f} 元/人；来源：{source.get('note', '参考消费数据')} {source.get('url', '')}；查询时间：{stamp}；非确定账单。"
+                        node["description"] = (node.get("description") or "") + "\n" + note
                     continue
                 ticket = meta.get("ticket_cny")
                 if ticket is None:
@@ -736,7 +750,8 @@ class BPlanningProvider:
 
         warnings = [w for w in (list(data.get("warnings") or []) + list(extra_warnings))
                     if not (w.startswith("供数提示｜费用含 AI 估算")
-                            or w.startswith(f"{UNVERIFIED_PREFIX}费用待核实"))]
+                            or w.startswith(f"{UNVERIFIED_PREFIX}费用待核实")
+                            or w.startswith("供数提示｜用餐参考人均："))]
         if estimated_items:
             detail = "、".join(f"{name} {cost:.2f} 元" for name, cost in estimated_items[:5])
             if len(estimated_items) > 5:
@@ -747,7 +762,7 @@ class BPlanningProvider:
             warnings.append(f"供数提示｜用餐参考人均：{detail}（参考数据，非确定账单）")
         if unknown_poi:
             warnings.append(
-                f"{UNVERIFIED_PREFIX}费用待核实，未计入当前合计：{unknown_poi} 个节点门票价格未知；"
+                f"{UNVERIFIED_PREFIX}费用待核实，未计入当前合计：{unknown_poi} 个节点费用未知；"
                 f"不能据此判断整趟行程未超预算")
         data["warnings"] = list(dict.fromkeys(pending_warnings + warnings))
         try:
@@ -808,16 +823,11 @@ class BPlanningProvider:
             raise PlannerError("供数不可用：二次取证后没有可核实的目录地点")
         spec = self._spec(context, bundle, pois)
         raw = self.planner.plan(spec)
-        allowed = {poi.id: {"name": poi.name, "city": poi.city,
-                            "ticket_cny": getattr(poi, "ticket_cny", None),
-                            "category": poi.category}
-                   for poi in pois}
+        allowed = {poi.id: self._poi_entry(poi) for poi in pois}
         for place in bundle.places:
             for poi in list(place.candidates or []):
                 if poi.category == "meal" and poi.id not in allowed:
-                    allowed[poi.id] = {"name": poi.name, "city": poi.city,
-                                       "ticket_cny": getattr(poi, "ticket_cny", None),
-                                       "category": "meal"}
+                    allowed[poi.id] = self._poi_entry(poi)
         return self._finalize(context, raw, allowed, self._warnings(bundle), pending)
 
     def repair(self, context: PlanningInput, plan: Plan, issues):
@@ -832,9 +842,7 @@ class BPlanningProvider:
             request = self._build_request(context)
             bundle = self._prepare(context, request)
             pending = self._unverified_entries(context, bundle)
-            pois = [{"id": p.id, "name": p.name, "city": p.city,
-                     "category": p.category, "ticket_cny": getattr(p, "ticket_cny", None),
-                     "suggested_minutes": None}
+            pois = [self._poi_entry(p)
                     for place in bundle.places if place.selected is not None
                     for p in [place.selected]]
             meal_seen = {p["id"] for p in pois}
@@ -842,17 +850,16 @@ class BPlanningProvider:
                 for p in list(place.candidates or []):
                     if p.category == "meal" and p.id not in meal_seen:
                         meal_seen.add(p.id)
-                        pois.append({"id": p.id, "name": p.name, "city": p.city,
-                                     "category": "meal", "ticket_cny": getattr(p, "ticket_cny", None),
-                                     "suggested_minutes": None})
+                        pois.append(self._poi_entry(p))
         except PlannerError:
             pois = []
         if not pois:
             # Fallback: reuse plan nodes. A zero/absent price stays unknown;
             # never re-read the raw catalog price into the planning view.
             pois = [{"id": node.poi_id, "name": node.title, "city": node.city,
-                     "category": "attraction",
-                     "ticket_cny": node.estimated_cost if node.estimated_cost > 0 else None,
+                     "category": "meal" if node.type == "meal" else "attraction",
+                     "ticket_cny": node.estimated_cost if node.type == "poi" and node.cost_status == "verified" else None,
+                     "reference_cost_cny": None,
                      "suggested_minutes": None}
                     for day in plan.days for node in day.nodes if node.poi_id]
         spec = {
@@ -867,9 +874,7 @@ class BPlanningProvider:
             "previous_plan": plan.model_dump(mode="json"),
         }
         raw = self.planner.repair(spec, plan.model_dump(mode="json"), problem)
-        allowed = {p["id"]: {"name": p["name"], "city": p["city"], "ticket_cny": p["ticket_cny"],
-                             "category": p.get("category", "attraction")}
-                   for p in pois}
+        allowed = {p["id"]: p for p in pois}
         return self._finalize(context, raw, allowed, list(plan.warnings), pending)
 
     def interpret(self, question, content: str) -> str:

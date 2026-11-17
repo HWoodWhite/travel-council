@@ -94,6 +94,9 @@ class Poi(CatalogModel):
     timezone: str = "Asia/Shanghai"
     ticket_cny: float | None = Field(default=None, ge=0, description="基础门票CNY/人；0=有依据的免费，null=未知；结合核实日期使用")
     ticket_checked_on: date | None = None
+    reference_cost_cny: float | None = Field(default=None, ge=0, description="餐饮参考人均消费CNY/人；null=未知，不是门票或确定账单")
+    reference_cost_observed_at: datetime | None = None
+    reference_cost_source: Evidence | None = None
     suggested_minutes: int | None = Field(default=None, gt=0)
     walking_minutes: int | None = Field(default=None, ge=0)
     walking_checked_on: date | None = None
@@ -125,7 +128,7 @@ class Poi(CatalogModel):
         for point in (self.entrance_location, self.exit_location):
             if point and (not -180 <= point[0] <= 180 or not -90 <= point[1] <= 90 or self.coordinate_system != "GCJ-02"):
                 raise ValueError("导航入口/出口须为有效GCJ-02坐标")
-        for stamp in (self.observed_at, self.details_observed_at):
+        for stamp in (self.observed_at, self.details_observed_at, self.reference_cost_observed_at):
             if stamp is not None and stamp.tzinfo is None:
                 raise ValueError("地点查询时间须包含时区")
         for day, review in self.date_reviews.items():

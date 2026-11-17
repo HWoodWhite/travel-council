@@ -71,7 +71,7 @@ app.include_router(b_review_router)
 - **多城市（修 B2 + C 反馈 1）**：`_build_request()` 遍历 `trip.cities` 分别取目录 POI，并给每城市分配 `quota = max(1, 10 // 城市数)` 名额，避免第一个城市占满 10 个、后面城市没有景点；`PlaceQuery.city` 用各自城市；`_compose()` 按 `CityStop.day_start/day_end`（或顺序）决定每天城市，节点 `city` 与该地点目录城市一致，不再按天轮换标签导致「广州景点标成佛山」。
 - **需求字段（修 B3）**：`_constraints()` 补齐 `member_availability`、`dietary_restrictions`、`interests`，连同原有 budget / pace / must_visit / avoid / walking_limit / 文字备注；`generate()` 与 `repair()` 都传这些字段，且 `repair()` 额外带 `feedback` / `decisions` / `previous_plan`。
 - **澄清闭环（修 C 反馈 3）**：`DecisionQuestion.options` 末尾带 `〔目录ID:xxx〕` 标记；发起人确认后，B 从 `context.decisions` 的 `content` 提取该 ID 并写入下一轮的 `selected_poi_id`。**若结论里没有可解析的 ID 标记，B 不再取第一个候选，而是保留原始词、不显式选择，让 A 返回 `ambiguous` 并继续返回 `DecisionQuestion` 要求明确选择**。这是 B 侧约定，未改 C 的 schema；D 提交结论时须把选中选项（含标记）带上。
-- **费用总额与明细（修 C 反馈 1/2）**：`estimated_cost_per_member` 不再沿用模型返回的总额，`_finalize()` 强制重算为**各节点 `estimated_cost` 之和**，改路线后自动更新。节点费用按来源区分：有 `poi_id` 且目录 `ticket_cny` 有值 → 目录核实票价（节点费用被覆盖为目录价）；`ticket_cny=None` → 未知、`estimated_cost` 落 0 且不计入总额；无 `poi_id` 的 `meal`/交通节点 → AI 估算。三种口径分别写入 warnings：`供数提示｜费用含 AI 估算：…非目录核实价格`、`待核实｜费用待核实：N 个节点门票价格未知、未计入总额，已核实票价合计 X CNY；不能据此判断整趟行程未超预算`。旧费用文案在 `repair` 时不继承，避免金额与明细不一致。
+- **费用总额与明细（修 C 反馈 1/2）**：`estimated_cost_per_member`由各节点金额重算。景点读取A归一化后的`ticket_cny`；餐馆只读取`reference_cost_cny`并标estimated，保留来源和查询时间。未知项标unknown，数值占位不解释为免费，统一提示「费用待核实，未计入当前合计」。无具体餐馆的模型估算与供应商参考消费分别提示，两者均非核实账单。repair不把旧估算重新认定为核实门票。
 - **待核实草案（方向 3①）**：所有「未核实」类 warning 统一前缀 `待核实｜`（`missing_field` / `offline_route_missing` / `transport_estimate` / 入口未核实 / 费用待核实）。C/D 可按此前缀筛选，在确认页强制展示并二次确认；B 不阻止草稿进入确认流程。
 - **数据问题分级**：`ambiguous` → 返回 `DecisionQuestion` 等发起人选择；`place_closed` / `no_reliable_match` / `no_route` → B 先排除该地点重新取证一次，仍失败则抛 `PlannerError`（C 置 `failed`）；`network_error` / 配额 / 预算类 → 直接 `PlannerError`；其余缺失项 → 待核实草案继续生成。
 - **legs 二次供数**：第一次 `revision=1` 只带 places，第二次 `revision=2` 带相同 places 与相邻有向路段（≤30 条 `transit`），A 按 `request_hash` 分别存证据包。
@@ -82,7 +82,7 @@ app.include_router(b_review_router)
 - **费用描述统一（C 反馈）**：未知门票与路段费用统一为 `待核实｜费用待核实，未计入当前合计：…`，A 的 `cost_cny` 问题文案不再以「不能按 0 计入预算」出现，避免与「未计入合计」并列让用户误以为免费。
 - **协商解读接 DeepSeek（C 反馈）**：`interpret()` 自由文本分支优先调用真实模型分析结论（`chat_text`，纯文本、不复述开发说明），无 Key 或失败回退简洁模板；`review_agent.interpret_consensus` 移除「A/B/C 追加结构化」等开发说明。
 - **高德在线补坐标（C 反馈，A/B 配合）**：must 地点（用户指定）在 `allow_online` 且缺坐标时不再传 `selected_poi_id`，交给 A 在线 resolve 补坐标；补足地点仍传目录 ID（坐标补全属 A 的 resolve 职责）。
-- **餐馆供数（C 反馈）**：`_build_request` 每城市加一个 `categories=["meal"]` 查询；`_questions` 跳过餐馆歧义；餐馆候选进入 `_spec` 与 `allowed`；`_finalize` 对餐馆节点用 `ticket_cny` 作「参考人均」并标注非确定账单，查不到时模型标「餐厅待选/用餐自由安排」。meal 的 `no_reliable_match` 不阻塞生成。
+- **餐馆供数（C 反馈）**：`_build_request` 每城市加一个 `categories=["meal"]` 查询；`_questions` 跳过餐馆歧义；餐馆候选进入 `_spec` 与 `allowed`。A增量契约将餐饮参考人均改为独立的`reference_cost_cny`，并传递`reference_cost_observed_at`和`reference_cost_source`；generate/repair均不再复用或回退读取`ticket_cny`。`_finalize`将该金额标estimated，在节点描述中保留来源和查询时间，并注明非确定账单。查不到时模型标「餐厅待选/用餐自由安排」；meal的`no_reliable_match`不阻塞生成。旧餐馆门票数据不会自动迁移成参考消费。
 
 ## 7. 异常与边界
 
