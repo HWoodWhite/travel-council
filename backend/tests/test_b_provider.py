@@ -12,7 +12,7 @@ from app.schemas.business import DecisionQuestion, DecisionRecord, FeedbackRecor
 from app.schemas.preference import PreferenceRecord
 from app.services.b_llm_client import DeepSeekClient, PlannerError
 from app.services.b_planning_provider import (
-    BPlanningProvider, DeterministicPlanner, UNVERIFIED_PREFIX, resolve_provider,
+    BPlanningProvider, DeepSeekPlanner, DeterministicPlanner, UNVERIFIED_PREFIX, resolve_provider,
 )
 from app.services.planning_port import PlanningInput
 from app.validators.business_validator import validate_plan
@@ -50,7 +50,7 @@ def bundle(pois, *, status="ready", issues=()):
     places = [SimpleNamespace(key=f"p{i}", query=p.name, city=p.city, status="resolved",
                               candidates=[p], selected=p, opening=None, field_quality={})
               for i, p in enumerate(pois)]
-    return SimpleNamespace(status=status, places=places, legs=[], issues=list(issues),
+    return SimpleNamespace(status=status, places=places, legs=[], issues=list(issues), external_requests=0,
                            request_hash="probe-hash")
 
 
@@ -270,7 +270,8 @@ def test_unresolved_decision_keeps_asking_instead_of_first_hit():
 def test_hard_blocker_replaces_place_then_fails():
     closed = issue("已确认当天关闭", True, code="place_closed", place_key="p0")
     with pytest.raises(PlannerError, match="数据阻塞"):
-        _provider(bundle(POIS, issues=[closed]), bind_run=False, planner=None).generate(context())
+        _provider(bundle(POIS, issues=[closed]), bind_run=False, planner=None).generate(
+            context(preferences=[preference(must_visit=[POIS[0].name])]))
 
 
 def test_service_error_fails_explicitly():
@@ -402,6 +403,80 @@ def test_repair_keeps_expired_price_unverified():
                                [ValidationIssue(code="schedule_overlap", severity="error", message="时间重叠")])
     assert any("费用待核实" in w for w in repaired.warnings)
     assert all(n.estimated_cost == 0.0 for d in repaired.days for n in d.nodes if n.poi_id)
+
+
+def test_generated_prose_cannot_override_structured_unknown_price():
+    place = poi("museum:unknown", "未知费用博物馆", ticket=None)
+
+    class OverconfidentPlanner(DeterministicPlanner):
+        def plan(self, spec):
+            raw = super().plan(spec)
+            raw["summary"] = "文化两日游。全部费用均未超预算。"
+            raw["warnings"] = ["票价按0计。"]
+            raw["days"][0]["nodes"][0]["description"] = "参观常设展。票价未知按0计。"
+            return raw
+
+    plan = _provider(bundle([place]), bind_run=False, planner=OverconfidentPlanner(), pois=[place]).generate(context())
+    assert plan.summary == "文化两日游。"
+    assert plan.days[0].nodes[0].description == "参观常设展。"
+    assert plan.days[0].nodes[0].cost_status == "unknown"
+    assert not any("按0计" in w for w in plan.warnings)
+    assert plan.budget_status == "undetermined"
+
+
+def test_traffic_checks_use_only_scheduled_stops_and_actual_day(monkeypatch):
+    from app.schemas.catalog import Poi
+    from app.schemas.planning_data import PlaceQuery, PlanningDataRequest
+    from datetime import date
+
+    places = [Poi(id=f"place:{i}", name=f"场馆 {i}", city="广州", category="museum",
+                  longitude=113.32 + i * 0.001, latitude=23.11, coordinate_system="GCJ-02",
+                  sources=[{"url": "https://example.com/catalog", "checked_on": "2026-11-17", "note": "测试目录"}]) for i in range(5)]
+    provider = _provider(bundle(places), bind_run=False, planner=None, pois=places)
+    ctx = context()
+    plan = provider.generate(ctx)
+    plan.days[0].nodes = plan.days[0].nodes[:1]
+    seen = []
+
+    def no_route(context, request):
+        if request.revision == 3:
+            return SimpleNamespace(places=[])
+        seen.append(request)
+        return SimpleNamespace(legs=[SimpleNamespace(index=0, status="unavailable", route=None)],
+                               issues=[SimpleNamespace(leg_index=0, message="该时段未返回路线")], external_requests=0)
+
+    monkeypatch.setattr(provider, "_supply", no_route)
+    request = PlanningDataRequest(visit_date=date(2026, 11, 17), allow_online=True,
+                                  places=[PlaceQuery(key="candidate", city="广州", query="目录候选")])
+    original_ids = [node.poi_id for node in plan.days[1].nodes]
+    result = provider._check_transfers(ctx, plan, request)
+    assert [place.selected_poi_id for place in seen[0].places] == original_ids
+    assert all(p.visit_date == date(2026, 11, 18) for p in seen[0].places)
+    assert {leg.mode for leg in seen[0].legs} == {"walking", "transit", "driving"}
+    assert all(leg.service_date == date(2026, 11, 18) for leg in seen[0].legs)
+    assert any("第2天" in warning and "该时段未返回路线" in warning for warning in result.warnings)
+
+
+def test_deepseek_can_correct_an_unprovided_location_once_without_expanding_candidates():
+    import json
+
+    class Client:
+        attempts = 0
+
+        def chat_json(self, system_prompt, user_prompt):
+            self.attempts += 1
+            payload = json.loads(user_prompt)
+            if self.attempts == 1:
+                raw = DeterministicPlanner().plan(payload)
+                raw["days"][0]["nodes"][0]["poi_id"] = "not-in-supply"
+                return raw
+            assert payload["validation_issues"][0]["code"] == "invalid_model_output"
+            return DeterministicPlanner().plan(payload["spec"])
+
+    client = Client()
+    plan = _provider(None, bind_run=False, planner=DeepSeekPlanner(client)).generate(context())
+    assert client.attempts == 2
+    assert all(n.poi_id in {p.id for p in POIS} for d in plan.days for n in d.nodes if n.poi_id)
 
 
 def test_ambiguous_questions_expose_structured_effects_for_the_original_query():

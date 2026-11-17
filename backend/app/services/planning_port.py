@@ -21,6 +21,7 @@ class PlanningInput:
     feedback: list[FeedbackRecord]
     decisions: list[DecisionRecord]
     run_id: str | None = None
+    evidence_deadline: float | None = None
 
 
 class PlanningProvider(Protocol):

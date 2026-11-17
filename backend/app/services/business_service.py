@@ -1,6 +1,8 @@
 import hashlib
 import json
 import logging
+from dataclasses import replace
+from time import monotonic
 from uuid import uuid4
 
 from ..repositories import sqlite_repository
@@ -14,6 +16,8 @@ from ..schemas.validation import ValidationFacts
 from ..validators.business_validator import normalize_plan_costs, validate_plan
 from .planning_port import PlanningInput
 from .decision_constraints import effective_preferences
+from .b_llm_client import PlannerError
+from .itinerary_logistics import preserve_manual_logistics
 
 logger = logging.getLogger(__name__)
 
@@ -229,6 +233,7 @@ class BusinessService:
                     return  # Duplicate worker delivery cannot publish twice.
                 run.status, run.updated_at = "running", utc_now()
                 context = self._context(trip, state, run)
+                context = replace(context, evidence_deadline=monotonic() + 150 - (utc_now() - run.created_at).total_seconds())
                 decision = next((d.model_copy(deep=True) for d in state.decisions if d.id == run.decision_id), None)
             provider = self._provider()
             if run.kind == "interpret":
@@ -301,7 +306,12 @@ class BusinessService:
                     return
                 run = state.runs[run_id]
                 run.status = "failed"
-                run.error = error.detail["message"] if isinstance(error, BusinessError) else "规划服务处理失败，请使用新的 request_id 重试"
+                if isinstance(error, BusinessError):
+                    run.error = error.detail["message"]
+                elif isinstance(error, PlannerError):
+                    run.error = str(error)[:600]
+                else:
+                    run.error = "规划服务处理失败，请重新发起生成任务"
                 run.updated_at = utc_now()
                 trip.status = run.previous_status
                 if run.decision_id:
@@ -315,6 +325,15 @@ class BusinessService:
                 raise BusinessError(404, "run_not_found", "任务不存在")
             self._still_active(trip, state, run_id)
             return self._view(state.runs[run_id])
+
+    def latest_planning_run(self, trip_id, user):
+        with self.store.transaction(trip_id) as (trip, state):
+            self._authorize(trip, user)
+            if state.active_run_id:
+                self._still_active(trip, state, state.active_run_id)
+            latest = max((run for run in state.runs.values() if run.kind in {"generate", "revise"}),
+                         key=lambda run: run.created_at, default=None)
+            return self._view(latest) if latest else None
 
     def get_plan(self, trip_id, user, version=None):
         with self.store.transaction(trip_id) as (trip, state):
@@ -449,6 +468,7 @@ class BusinessService:
             candidate = payload.plan
             if (candidate.id, candidate.trip_id, candidate.version) != (current.id, trip_id, current.version):
                 raise BusinessError(422, "immutable_identity", "手工修改不能改变计划 ID、旅行 ID 或 AI 版本")
+            preserve_manual_logistics(current, candidate)
             normalize_plan_costs(candidate, facts)
             issues = validate_plan(candidate, trip,
                                    effective_preferences(self._preferences(trip), state.decisions, len(state.plans)), facts)

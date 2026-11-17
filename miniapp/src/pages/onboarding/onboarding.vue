@@ -12,7 +12,7 @@
         <text v-else>{{ initial }}</text>
         <view class="camera">＋</view>
       </button>
-      <text class="avatar-tip">选择头像</text>
+      <text class="avatar-tip">{{ developmentMode ? '选择头像，或使用默认昵称头像' : '选择头像' }}</text>
 
       <view class="field">
         <text>旅行昵称</text>
@@ -38,7 +38,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { onLoad } from '@dcloudio/uni-app'
-import { ensureLogin, logout, POST_ONBOARDING_ROUTE_KEY } from '../../services/modules/auth'
+import { ensureLogin, getAuthMode, logout, POST_ONBOARDING_ROUTE_KEY } from '../../services/modules/auth'
 import { userApi } from '../../services/modules/users'
 import { resolveAssetUrl } from '../../services/request'
 
@@ -46,6 +46,7 @@ const nickname = ref('')
 const avatarPreview = ref('')
 const avatarDataUrl = ref('')
 const saving = ref(false)
+const developmentMode = ref(false)
 const gender = ref<'female' | 'male' | ''>('')
 const genderOptions = [
   { label: '女', value: 'female' as const },
@@ -92,7 +93,7 @@ async function completeProfile() {
     uni.showToast({ title: '请先填写旅行昵称', icon: 'none' })
     return
   }
-  if (!avatarDataUrl.value && !avatarPreview.value) {
+  if (!developmentMode.value && !avatarDataUrl.value && !avatarPreview.value) {
     uni.showToast({ title: '请选择一张头像', icon: 'none' })
     return
   }
@@ -120,6 +121,7 @@ onLoad(async () => {
     if (user.nickname !== '微信用户') nickname.value = user.nickname
     avatarPreview.value = resolveAssetUrl(user.avatar_url)
     gender.value = user.gender || ''
+    developmentMode.value = await getAuthMode() === 'development'
   } catch (error) {
     uni.showToast({ title: error instanceof Error ? error.message : '登录失败', icon: 'none' })
   }

@@ -169,7 +169,8 @@ def test_city_without_any_local_catalog_can_retain_required_place(setup):
     context.trip.cities = [CityStop(city="杭州", theme="")]
     context.preferences[0].must_visit = ["杭州自选地点"]
     plan = provider.generate(context)
-    assert all(n.title == "杭州自选地点" and n.poi_id is None for d in plan.days for n in d.nodes)
+    assert [n.title for d in plan.days for n in d.nodes if n.type == "poi" and n.poi_id is None] == ["杭州自选地点"]
+    assert [n.title for n in plan.days[-1].nodes] == ["自由活动"]
     assert_no_errors(provider, context, plan)
 
 
@@ -314,6 +315,7 @@ def test_configured_online_lookup_uses_existing_a_port_and_can_fall_back(setup, 
         return [found]
 
     monkeypatch.setattr(MapDataService, "search", search)
+    monkeypatch.setattr(MapDataService, "nearby", lambda *args, **kwargs: {"items": []})
     def unverified_route(*args, **kwargs):
         raise MapDataError("Stub route has no evidence", code="offline_route_missing")
     monkeypatch.setattr(MapDataService, "route", unverified_route)

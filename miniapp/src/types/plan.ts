@@ -20,11 +20,35 @@ export interface TimelineNode {
   inspirations: InspirationLink[]
 }
 
+export type TravelMode = 'walking' | 'transit' | 'driving'
+
+export interface TransferOption {
+  mode: TravelMode
+  duration_minutes: number | null
+  walking_minutes: number | null
+  reference_cost_per_member_cny: number | null
+  taxi_cost_per_vehicle_cny: number | null
+  note: string | null
+}
+
+export interface PlanTransfer {
+  from_node_id: string
+  to_node_id: string
+  from_title: string
+  to_title: string
+  departure_time: string
+  options: TransferOption[]
+  selected_mode: TravelMode | null
+  adjusted_minutes: number
+  requires_review: boolean
+}
+
 export interface PlanDay {
   day: number
   city: string
   theme: string
   nodes: TimelineNode[]
+  transfers?: PlanTransfer[]
 }
 
 export interface Plan {
@@ -34,6 +58,7 @@ export interface Plan {
   name: string
   score: number
   estimated_cost_per_member: number
+  transport_cost_per_member?: number
   cost_status?: 'unverified' | 'not_assessed'
   budget_status?: 'undetermined' | 'not_assessed'
   pace: 'relaxed' | 'balanced' | 'packed'

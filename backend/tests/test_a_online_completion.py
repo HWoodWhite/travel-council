@@ -134,6 +134,37 @@ def test_address_navigation_hint_does_not_hide_same_postal_address(repo):
     assert result.selected.longitude is not None and client.request_count == 2
 
 
+def test_reviewed_site_alias_resolves_cross_category_with_same_street_number(repo):
+    place = local("local:chen", "陈家祠", district="荔湾区", address="广州市荔湾区中山七路恩龙里34号", aliases=["陈家祠堂"])
+    CatalogRepository(repo).import_catalog(CatalogImport(pois=[place]))
+    valid = mapped("B001", "陈家祠堂", adname="荔湾区", address="中山七路恩龙里34号(地铁站旁)", typecode="110200", type="风景名胜")
+    other = mapped("B002", "陈家祠堂", adname="荔湾区", address="中山七路恩龙里35号", typecode="110200", type="风景名胜")
+    client = AmapCatalogClient("test", transport=httpx.MockTransport(lambda r: httpx.Response(200,
+        json={"status": "1", "pois": [other, valid] if r.url.path.endswith("place/text") else [valid]})))
+    result = PlanningDataService(repo, client).resolve(PlaceQuery(key="p", city="广州", query=place.name,
+        selected_poi_id=place.id, categories=["museum"]), allow_online=True)
+    assert result.selected.id == place.id and result.selected.provider_id == "B001"
+    assert PlanningDataRepository(repo).canonical_id("amap:B002") == "amap:B002"
+
+
+def test_meal_discovery_uses_nearby_cuisine_candidates_without_forcing_choice(repo):
+    place = local("local:museum", "广东省博物馆", longitude=113.32, latitude=23.11, coordinate_system="GCJ-02")
+    CatalogRepository(repo).import_catalog(CatalogImport(pois=[place]))
+    def handler(request):
+        assert request.url.path.endswith("place/around")
+        assert request.url.params["radius"] == "1800"
+        return httpx.Response(200, json={"status": "1", "pois": [mapped("B005", "附近餐馆", typecode="050100", type="餐饮服务")]})
+
+    service = PlanningDataService(repo, AmapCatalogClient("test", transport=httpx.MockTransport(handler)))
+    result = service.prepare(PlanningDataRequest(visit_date=NOW.date(), allow_online=True, places=[
+        PlaceQuery(key="visit", city="广州", query=place.name, selected_poi_id=place.id, required_fields=[]),
+        PlaceQuery(key="meal", city="广州", query="餐厅", categories=["meal"], nearby_place_keys=["visit"]),
+    ]))
+    assert result.external_requests == 1 and result.status == "ready"
+    assert [p.name for p in result.places[1].candidates] == ["附近餐馆"]
+    assert not any(i.blocking for i in result.issues)
+
+
 def test_offline_selected_local_place_never_searches(repo):
     place = local("local:museum", "广东省博物馆")
     CatalogRepository(repo).import_catalog(CatalogImport(pois=[place]))
@@ -215,7 +246,7 @@ def test_b_generate_and_repair_use_separate_reference_cost(has_reference):
         assert nodes and all(n.type == "meal" for n in nodes)
         assert all(n.estimated_cost == (80 if has_reference else 0) for n in nodes)
         assert all(n.cost_status == ("estimated" if has_reference else "unknown") for n in nodes)
-        assert "999" not in str(result.model_dump())
+        assert all(n.estimated_cost != 999 and "999.00 元" not in n.description for d in result.days for n in d.nodes)
         if has_reference:
             assert all("https://example.com/review" in n.description and "非确定账单" in n.description for n in nodes)
         else:

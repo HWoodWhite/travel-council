@@ -58,6 +58,12 @@
       <view v-if="canViewDecisions" class="card decisions-card">
         <view class="card-head"><text>需要小队讨论的问题</text><text class="badge warn">发起人查看</text></view>
         <text class="planning-copy">请先在小队中讨论，再逐项填写共同结论。AI 解读生成后，需要你检查并确认；确认不会自动开始生成行程。</text>
+        <view v-if="discussionFeedback.length" class="decision-original">
+          <text class="decision-heading">V{{ latestVersion }} 成员反馈</text>
+          <text v-for="item in discussionFeedback" :key="item.user_id" class="decision-text">
+            {{ trip.members.find((member) => member.id === item.user_id)?.nickname || '小队成员' }} · {{ item.decision === 'accept' ? '认可' : '建议修改' }}{{ item.content ? `　${item.content}` : '' }}
+          </text>
+        </view>
         <text v-if="decisionsError" class="planning-error">{{ decisionsError }}</text>
         <text v-if="decisionUiError" class="planning-error">{{ decisionUiError }}</text>
         <text v-if="submittingConsensus" class="decision-progress">正在提交协商结论…</text>
@@ -93,7 +99,7 @@
         <text v-if="!decisions.length && !decisionsError" class="planning-copy">{{ decisionsLoaded ? '暂未读取到待决策事项，请刷新进度后再操作。' : '正在读取待决策事项…' }}</text>
         <text v-if="allDecisionsConfirmed" class="decision-confirmed">全部协商解读已确认。可以按下方按钮继续生成 V{{ (publishedVersionCount || 0) + 1 }}；系统会按已确认的取舍和其他原始需求校验。</text>
       </view>
-      <button v-if="canContinueGeneration" class="primary continue-generation" :loading="preparingGeneration" :disabled="preparingGeneration || Boolean(decisionAction)" @click="continueGeneration">按已确认安排继续生成 V{{ (publishedVersionCount || 0) + 1 }}</button>
+      <button v-if="canContinueGeneration" class="primary continue-generation" :loading="preparingGeneration" :disabled="preparingGeneration || Boolean(decisionAction)" @click="continueGeneration">按已确认安排{{ failedRun ? '重新' : '继续' }}生成 V{{ (publishedVersionCount || 0) + 1 }}</button>
       <button v-if="canOfferStart" class="primary" :loading="busy || preparingGeneration" :disabled="busy || preparingGeneration || isActive" @click="generate">{{ busy || preparingGeneration ? '正在提交…' : failedRun ? '重新发起生成' : '生成完整行程' }}</button>
       <view v-if="trip.status === 'dissolved'" class="dissolved-note">该旅行已被发起人解散。成员可在“旅行”页面将记录移入回收站。</view>
     </template>
@@ -114,7 +120,8 @@ import { useRevisionRun } from '../../composables/useRevisionRun'
 import { canContinueDecisionGeneration } from '../../services/planning-status'
 import { feedbackApi } from '../../services/modules/feedback'
 import type { Trip } from '../../types/contracts'
-import type { DecisionRecord, RunStatus } from '../../types/business'
+import type { DecisionRecord, RunStatus, RunView } from '../../types/business'
+import type { FeedbackOverview } from '../../types/feedback'
 
 const trip = ref<Trip | null>(null)
 const loading = ref(true)
@@ -129,7 +136,17 @@ const {
   run: revisionRun, pendingRequest: pendingRevision, busy: revisionBusy, refreshing: revisionRefreshing,
   error: revisionError, isActive: revisionActive, resume: resumeRevision, start: startRevision, pause: pauseRevision,
 } = useRevisionRun(tripId, currentUserId)
-const run = computed(() => (publishedVersionCount.value || 0) > 0 ? revisionRun.value : planningRun.value)
+const serverRun = ref<RunView | null>(null)
+const revisionFeedback = ref<FeedbackOverview | null>(null)
+const run = computed(() => {
+  const targetVersion = (publishedVersionCount.value || 0) + 1
+  const local = targetVersion > 1 ? revisionRun.value : planningRun.value
+  const remote = serverRun.value?.trip_id === tripId.value ? serverRun.value : null
+  if (!remote || remote.target_version !== targetVersion) return local
+  if (!local || local.target_version !== targetVersion) return remote
+  if (local.id === remote.id) return Date.parse(remote.updated_at) > Date.parse(local.updated_at) ? remote : local
+  return Date.parse(remote.created_at) >= Date.parse(local.created_at) ? remote : local
+})
 const busy = computed(() => planningBusy.value || revisionBusy.value)
 const refreshing = computed(() => planningRefreshing.value || revisionRefreshing.value)
 const isActive = computed(() => planningActive.value || revisionActive.value)
@@ -174,6 +191,8 @@ const serverIsPlanning = computed(() => ['planning', 'revising'].includes(trip.v
 const hasPublishedPlan = computed(() => (publishedVersionCount.value || 0) > 0
   || ['reviewing', 'revising', 'manual_resolution', 'confirmed'].includes(trip.value?.status || ''))
 const canViewDecisions = computed(() => decisionPaneEnabled.value && tripIsOpen.value && isOrganizer.value && trip.value?.status === 'awaiting_decision')
+const discussionFeedback = computed(() => canViewDecisions.value && revisionFeedback.value?.version === latestVersion.value
+  ? revisionFeedback.value.feedback : [])
 const decisionInputsLocked = computed(() => !canViewDecisions.value || preparingGeneration.value || busy.value || isActive.value
   || Boolean(generationPending.value) || submittingConsensus.value || Boolean(confirmingDecisionId.value) || interpretationActive.value)
 const allDecisionsConfirmed = computed(() => decisionsLoaded.value && canContinueDecisionGeneration(decisions.value, publishedVersionCount.value))
@@ -196,7 +215,8 @@ const planningStatus = computed<RunStatus | 'not_started' | 'submission_uncertai
   if (serverIsPlanning.value) return isActive.value ? run.value?.status || 'running' : 'running'
   if (busy.value) return 'pending'
   if (isActive.value) return run.value?.status || 'pending'
-  if (trip.value?.status === 'awaiting_decision') return failedRun.value && allDecisionsConfirmed.value ? run.value!.status : 'waiting_for_organizer'
+  if (trip.value?.status === 'awaiting_decision') return failedRun.value ? run.value!.status : 'waiting_for_organizer'
+  if (failedRun.value && (run.value?.target_version || 0) > (publishedVersionCount.value || 0) && trip.value?.status !== 'confirmed') return run.value!.status
   if (hasPublishedPlan.value) return 'completed'
   if (failedRun.value) return run.value!.status
   if (pendingRequest.value) return 'submission_uncertain'
@@ -341,13 +361,20 @@ async function fetchRoom(showLoading: boolean, epoch: number) {
     if (loaded.status === 'dissolved') { pause(); pauseRevision(); stopRefreshing(); stopDecisionSession() }
     const owner = loaded.organizer_id === requestedUser
     const collecting = ['collecting', 'ready_to_plan'].includes(loaded.status)
-    const [versionsResult, membersResult] = await Promise.allSettled([
+    const hasBackend = requestedTrip !== 'demo-trip'
+    const [versionsResult, membersResult, runResult, feedbackResult] = await Promise.allSettled([
       requestedTrip === 'demo-trip'
         ? Promise.resolve({ versions: [], manual_revision: 0, confirmation: null, confirmation_applies_to_original: false })
         : planApi.listVersions(requestedTrip),
       owner && collecting ? memberApi.joinRequests(requestedTrip) : Promise.resolve([]),
+      hasBackend && !['collecting', 'dissolved', 'confirmed'].includes(loaded.status)
+        ? planApi.getLatestRun(requestedTrip) : Promise.resolve(null),
+      hasBackend && owner && loaded.status === 'awaiting_decision' && (publishedVersionCount.value || 0) > 0
+        ? feedbackApi.getOverview(requestedTrip) : Promise.resolve(null),
     ])
     if (!isCurrentRoom(epoch, requestedTrip, requestedUser)) return false
+    if (runResult.status === 'fulfilled') serverRun.value = runResult.value
+    revisionFeedback.value = feedbackResult.status === 'fulfilled' ? feedbackResult.value : null
     if (versionsResult.status === 'fulfilled') {
       publishedVersionCount.value = versionsResult.value.versions.length
       latestVersion.value = versionsResult.value.versions.slice(-1)[0]?.version || null

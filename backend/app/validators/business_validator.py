@@ -28,8 +28,14 @@ def normalize_plan_costs(plan: Plan, facts: ValidationFacts) -> None:
             else:
                 node.cost_status = "unknown"
                 unknown += 1
+        for leg in day.transfers:
+            selected = leg.selected
+            if selected is None or selected.reference_cost_per_member_cny is None:
+                unknown += 1
+            elif selected.reference_cost_per_member_cny > 0:
+                estimated += 1
     if unknown:
-        plan.warnings.append(f"待核实｜{unknown} 项安排费用未知，未计入当前费用合计；0不代表已确认免费，预算结论待核实")
+        plan.warnings.append(f"待核实｜费用待核实，未计入当前合计：{unknown} 项安排。预算结论待核实。")
     if estimated:
         plan.warnings.append(f"待核实｜当前费用合计包含 {estimated} 项估算费用，不是核实价格，预算结论待核实")
 
@@ -65,7 +71,7 @@ def validate_plan(plan: Plan, trip=None, preferences=(), facts: ValidationFacts 
 
     seen, names, identifiers = set(), set(), set()
     visited_names, visited_identifiers = set(), set()
-    total_cost = 0.0
+    total_cost = plan.transport_cost_per_member
     intervals, walking_by_day = [], []
     start_date = datetime.strptime(trip.start_date, "%Y-%m-%d") if trip else None
     for day in plan.days:
@@ -87,7 +93,7 @@ def validate_plan(plan: Plan, trip=None, preferences=(), facts: ValidationFacts 
             if trip and node.type in {"poi", "meal"} and not node.poi_id:
                 issue("location_unverified", f"「{node.title}」为待核实地点安排；地点、地址及实际可用性未确认", node.id, "warning")
             if trip and node.cost_status == "unknown":
-                issue("cost_unverified", f"「{node.title}」费用未知，未计入当前费用合计，不能判断整趟行程未超预算", node.id, "warning")
+                issue("cost_unverified", f"「{node.title}」费用待核实，未计入当前合计。", node.id, "warning")
             elif trip and node.cost_status == "estimated":
                 issue("cost_unverified", f"「{node.title}」费用为估算且已计入当前合计，价格与预算结论仍待核实", node.id, "warning")
             if node.poi_id:

@@ -88,6 +88,24 @@ def main():
         missing = CatalogImport(pois=[p for p in seed.pois if catalog.get_poi(p.id) is None],
                                 routes=[r for r in seed.routes if not catalog.get_routes(r.from_poi_id, r.to_poi_id, r.mode)])
         record("缺失细化样本初始化", catalog.import_catalog(missing))
+        identity_updates = []
+        for curated in seed.pois:
+            if not curated.aliases or not curated.address:
+                continue
+            existing = catalog.get_poi(curated.id)
+            address = existing.address or curated.address
+            if existing.longitude is None and curated.address.replace(curated.district or "", "", 1).startswith(address):
+                address = curated.address
+            updated = existing.model_copy(update={
+                "aliases": list(dict.fromkeys(existing.aliases + curated.aliases)),
+                "address": address,
+                "district": existing.district or curated.district,
+                "sources": existing.sources + [source for source in curated.sources if source not in existing.sources],
+            })
+            if updated != existing:
+                identity_updates.append(updated)
+        if identity_updates:
+            catalog.import_catalog(CatalogImport(pois=identity_updates))
         before = catalog.coverage()
         catalog.import_catalog(official, preserve_enrichment=True)
         after = catalog.coverage()

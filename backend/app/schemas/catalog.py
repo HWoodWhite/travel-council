@@ -135,6 +135,14 @@ class Poi(CatalogModel):
             OpeningRule(valid_from=day, valid_until=day, exceptions={day: review.windows}, last_entry=review.last_entry)
         return self
 
+    @model_validator(mode="before")
+    @classmethod
+    def read_legacy_catalog(cls, value):
+        # Older local catalog rows and frozen evidence can contain retired fields.
+        if isinstance(value, dict):
+            return {key: item for key, item in value.items() if not key.startswith("hotel_reference_cost_")}
+        return value
+
 
 class TravelSegment(CatalogModel):
     kind: Literal["walking", "transit", "driving", "rail", "unknown"]
@@ -162,6 +170,7 @@ class Route(CatalogModel):
     walking_minutes: int | None = Field(default=None, ge=0)
     distance_meters: int | None = Field(default=None, ge=0)
     cost_cny: float | None = Field(default=None, ge=0, description="该路段费用CNY/人；null=未知，0不是缺失值占位；预测性质见quality")
+    taxi_cost_per_vehicle_cny: float | None = Field(default=None, gt=0)
     quality: Literal["verified", "estimated", "unknown"]
     valid_from: date
     valid_until: date

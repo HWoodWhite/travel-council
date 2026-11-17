@@ -24,7 +24,8 @@ import logging
 import os
 import re
 from dataclasses import replace
-from datetime import date
+from datetime import date, timedelta
+from math import hypot
 from typing import Any
 
 from ..agents.review_agent import ReviewAgent
@@ -32,12 +33,16 @@ from ..repositories import sqlite_repository
 from ..repositories.catalog_repository import CatalogRepository
 from ..schemas import Plan
 from ..schemas.business import DecisionQuestion
-from ..schemas.catalog import normalize_city
-from ..schemas.planning_data import DataIssue, LegQuery, PlanningDataBundle, PlanningDataRequest, PlaceQuery
+from ..schemas.catalog import Poi, normalize_city
+from ..schemas.plan import without_lodging_summary
+from ..schemas.planning_data import DataIssue, PlanningDataBundle, PlanningDataRequest, PlaceQuery
 from .b_llm_client import DeepSeekClient, PlannerError
-from .planning_data_service import PlanningDataService, normalized_name
+from .planning_data_service import PlanningDataService, SIGHTSEEING_CATEGORIES, normalized_name
 from .planning_port import PlanningInput
 from .decision_constraints import effective_preferences
+from .opening_service import opening_for_date
+from .itinerary_logistics import add_logistics, minutes
+from .itinerary_candidates import expand_candidates, visit_candidate
 
 logger = logging.getLogger(__name__)
 
@@ -50,7 +55,7 @@ UNVERIFIED_PREFIX = "待核实｜"
 # free text never grants a validator waiver.
 OPTION_ID_MARK = "〔目录ID:{}〕"
 OPTION_ID_PATTERN = re.compile(r"〔目录ID:([A-Za-z0-9:_-]+)〕")
-HARD_BLOCK_CODES = frozenset({"place_closed", "no_reliable_match", "no_route"})
+HARD_BLOCK_CODES = frozenset({"place_closed", "no_reliable_match"})
 SERVICE_ERROR_CODES = frozenset({
     "network_error", "permission_denied", "quota_exceeded",
     "project_budget", "request_budget", "time_budget",
@@ -61,6 +66,19 @@ DRAFT_CODES = frozenset({
     "unresolved_endpoint", "unsupported_mode",
     "unverified_required_place", "online_lookup_unavailable",
 })
+PRICE_CLAIM = re.compile(r"票价|门票|费用|免费|人均|价格|预算|账单|[¥￥]|\d+\s*元|(?:按|记|计)\s*[0０]\s*(?:元|计|入|处理)")
+
+
+def _without_model_prices(value):
+    clauses = re.split(r"(?<=[，。；！？\n,;])", value or "")
+    return "".join(clause for clause in clauses if not PRICE_CLAIM.search(clause)).strip(" \n，,；;")
+
+
+def _meal_reference_note(place):
+    source = place.get("reference_cost_source") or {}
+    stamp = place.get("reference_cost_observed_at") or "未提供"
+    return (f"参考人均约 {place['reference_cost_cny']:.2f} 元；来源：{source.get('note', '参考消费数据')} "
+            f"{source.get('url', '')}；查询时间：{stamp}；非确定账单。")
 
 SYSTEM_PROMPT = (
     "你是旅行行程规划助手。只输出一个 JSON 对象，不要 Markdown 或解释文字。\n"
@@ -72,12 +90,24 @@ SYSTEM_PROMPT = (
     "start_time(HH:mm)、end_time(HH:mm)、estimated_cost(number，人均 CNY)、description(str)。\n"
     "要求：天数与旅行一致；同日节点时间不重叠且结束晚于开始；"
     "人均总额不小于各节点费用之和；只包含给定城市，且节点城市必须与该地点在目录中的城市一致；"
-    "不要编造未提供的门票、营业时间或交通数据；票价未知时 estimated_cost 填 0（服务端会按目录票价与各节点费用之和重算总额，并标注未知与估算费用）。"
+    "不要编造未提供的门票、营业时间或交通数据。未知费用在 JSON 的 estimated_cost 字段填 0 供程序识别；"
+    "description、summary、主题与提醒内禁止写‘按0计’或声称免费、给出金额、判断未超预算，费用由系统显示。"
+    "按旅行起始日期计算每个 day 的日期，遵守地点 opening_by_date。某日 closed 时改排其他可用日期；"
+    "known 时活动必须落在营业窗口内，并在停止入场前开始。unknown 时明确待核实。"
+    "相邻地点之间预留合理交通时间，交通耗时由服务端查询；不要编造具体分钟数。"
+    "规划范围为各日的游览、用餐、休息和交通。请勿安排住宿或选择酒店。"
     "每个节点的 city 必须与该节点 poi_id 在目录中的城市一致；无 poi_id 的节点城市只能是行程城市之一。"
     "给定地点中 id=null 的条目是用户指定但未核实的地点，必须按原名称和给定城市保留，"
     "poi_id=null，不得伪造地点ID、地址、票价、营业时间或声称该安排可实际执行。"
     "用餐节点（type=meal）应优先使用给定地点中 category=meal 的餐馆（用其 id 与名称），"
     "其 reference_cost_cny 是有来源的参考人均消费、不代表确定账单；ticket_cny 不用于餐饮。"
+    "budget_per_member 是本次允许的已计入人均费用上限。请逐项按餐馆 reference_cost_cny 和景点 ticket_cny 加总校验，"
+    "为交通待估留余量；不能自行把候选餐馆的参考金额写低来通过预算。优先改用同区域更经济的餐馆。"
+    "near_place_ids 是直线邻近的景点。优先选择与当天相邻景点匹配的餐馆，避免单为用餐跨区。"
+    "有共同结论时遵循已确认的结论，保留其要求的景点、用餐、休息及结束时间。"
+    "根据 daily_visit_capacity 的可用时间和建议站数取舍；regions 区分必去、推荐景点和附近餐馆。"
+    "同一天优先在同一游览区域活动；尤其午餐优先使用所在区域的候选。没有当地餐馆时请留餐厅待选，勿跨远距离凑餐。"
+    "整趟旅行同一景点只安排一次；没有足够合适的候选时留出自由活动时间。"
     "没有可用餐馆时 title 用「餐厅待选」或「用餐自由安排」，"
     "poi_id=null 且 estimated_cost=0。"
 )
@@ -131,50 +161,88 @@ class DeterministicPlanner:
                     return normalize_city(stop.get("city") or "")
             return cities[(day_number - 1) % len(cities)] if cities else ""
 
-        slots = {"relaxed": 1, "balanced": 2, "packed": 3}.get(pace, 2)
-        duration = 90 if pace == "packed" else 120
-        gap, start = 60, 9 * 60 + 30
-        cursor = {city: 0 for city in by_city}
+        default_slots = {"relaxed": 1, "balanced": 2, "packed": 3}.get(pace, 2)
+        duration = 75 if pace == "packed" else 120
+        gap = 45 if pace == "packed" else 60
+        by_day = {d["day"]: d for d in spec.get("daily_visit_capacity", [])}
+        codes = {item.get("code") for item in issues}
+        visited = set()
         total, unknown_nodes = 0.0, 0
         days = []
         for day_number in range(1, days_count + 1):
-            city = city_for_day(day_number)
+            capacity = by_day.get(day_number, {})
+            city = capacity.get("city") or city_for_day(day_number)
+            slots = capacity.get("visit_slots", default_slots)
+            if codes & {"schedule_overlap", "invalid_time_range", "insufficient_transfer_time"}:
+                slots = min(slots, default_slots)
+            start = minutes(capacity.get("start")) if capacity else 9 * 60 + 30
+            limit = minutes(capacity.get("end")) if capacity else 21 * 60
+            start, limit = start or 0, limit if limit is not None else 23 * 60 + 59
+            nodes, cursor = [], start
             local = by_city.get(city, [])
-            nodes = []
-            for slot in range(min(slots, len(local))):
-                poi = local[cursor[city] % len(local)]
-                cursor[city] += 1
+            regions = [region for region in spec.get("regions", []) if region["city"] == city]
+            if regions:
+                city_days = [index for index, day in by_day.items() if day["city"] == city and day["visit_slots"]]
+                region_index = sum(index < day_number for index in city_days) % len(regions)
+                region = regions[region_index]
+                local_ids = set(region["must_visit_ids"] + region["recommended_ids"] + region["meal_ids"])
+                later = regions[region_index + 1:len(city_days)]
+                reserved = {p for r in later for p in r["must_visit_ids"]}
+                local = sorted((p for p in local if p.get("id") not in reserved),
+                               key=lambda p: (p.get("id") not in local_ids, p.get("id") not in region["must_visit_ids"]))
+            sightseeing = [poi for poi in local if poi.get("category") != "meal"]
+            choices = sightseeing or local
+            for poi in choices:
+                if len(nodes) >= slots:
+                    break
+                identity = poi.get("id") or (city, poi.get("name"))
+                if identity in visited:
+                    continue
+                assessment = poi.get("opening_by_date", {}).get(capacity.get("date"), {})
+                if assessment.get("status") == "closed":
+                    continue
+                begin = cursor
+                length = min(poi.get("suggested_minutes") or duration, duration, limit - begin)
+                if length < 45:
+                    continue
+                if assessment.get("status") == "known" and assessment.get("windows"):
+                    begin = next((max(cursor, minutes(a)) for a, b in assessment["windows"]
+                                  if max(cursor, minutes(a)) + length <= min(limit, minutes(b))
+                                  and (not assessment.get("last_entry") or max(cursor, minutes(a)) <= minutes(assessment["last_entry"]))), None)
+                    if begin is None:
+                        continue
                 ticket = poi.get("reference_cost_cny") if poi.get("category") == "meal" else poi.get("ticket_cny")
                 cost = float(ticket) if ticket is not None else 0.0
-                if ticket is None:
-                    unknown_nodes += 1
                 if budget is not None and total + cost > float(budget):
                     continue
                 total += cost
-                begin = start + slot * (duration + gap)
+                unknown_nodes += int(ticket is None)
+                visited.add(identity)
+                cursor = begin + length + gap
                 nodes.append({
-                    "id": f"n{day_number}-{slot + 1}",
+                    "id": f"n{day_number}-{len(nodes) + 1}",
                     "poi_id": poi.get("id"),
                     "type": "meal" if poi.get("category") == "meal" else "poi",
                     "city": city,
                     "title": poi.get("name"),
                     "start_time": self._clock(begin),
-                    "end_time": self._clock(begin + duration),
+                    "end_time": self._clock(begin + length),
                     "estimated_cost": cost,
-                    "description": (f"地点来自 A 目录 {poi.get('id')}；未核实字段以提示为准。"
-                                    if poi.get('id') else "待核实地点安排：按成员原始要求保留，地点、费用、营业和交通尚未核实；时间仅为草稿预留。"),
+                    "description": ("地点来自 A 目录，未核实字段以提示为准。"
+                                    if poi.get("id") else "待核实地点安排：按成员原始要求保留，地点、费用、营业和交通尚未核实。"),
                 })
             if not nodes:
+                fallback_start = min(start, max(0, limit - 1))
                 nodes.append({
                     "id": f"n{day_number}-1",
                     "poi_id": None,
                     "type": "rest",
                     "city": city,
                     "title": "自由活动",
-                    "start_time": self._clock(start),
-                    "end_time": self._clock(start + duration),
+                    "start_time": self._clock(fallback_start),
+                    "end_time": self._clock(max(fallback_start + 1, min(limit, fallback_start + duration))),
                     "estimated_cost": 0,
-                    "description": "该城市暂无可用目录地点或预算不足，保留自由活动时间。",
+                    "description": "保留可自由安排的时段。",
                 })
             days.append({
                 "day": day_number,
@@ -254,7 +322,7 @@ class BPlanningProvider:
         return {
             "currency": "CNY",
             "budget_per_member": min(budgets) if budgets else None,
-            "pace": max(set(paces), key=paces.count) if paces else "balanced",
+            "pace": max(dict.fromkeys(paces), key=paces.count) if paces else "balanced",
             "must_visit": sorted({x for p in preferences for x in p.must_visit}),
             "avoid": sorted({x for p in preferences for x in p.avoid}),
             "walking_limit_minutes": min(walks) if walks else None,
@@ -362,19 +430,14 @@ class BPlanningProvider:
         places: list[PlaceQuery] = []
         used_ids: set[str] = set()
 
-        def add(city: str, query: str, *, categories=None, selected_poi_id=None):
+        def add(city: str, query: str, *, categories=None, selected_poi_id=None, nearby_place_keys=None):
             kwargs = {"key": f"p{len(places)}", "city": city, "query": query,
                       "selected_poi_id": selected_poi_id, "required_fields": []}
             if categories is not None:
                 kwargs["categories"] = categories
+            if nearby_place_keys:
+                kwargs["nearby_place_keys"] = nearby_place_keys
             places.append(PlaceQuery(**kwargs))
-
-        def selected_for(poi):
-            # Online: a place without coordinates is re-resolved by A so it can
-            # be matched to Amap and enriched; offline keeps the stable ID.
-            if allow_online and getattr(poi, "longitude", None) is None:
-                return None
-            return poi.id
 
         # 1) Must-visit places: explicit selection, or leave ambiguous for A.
         for city in cities:
@@ -399,47 +462,40 @@ class BPlanningProvider:
                 if picked is not None:
                     used_ids.add(picked.id)
                     add(city, picked.name, categories=[picked.category],
-                        selected_poi_id=selected_for(picked))
+                        selected_poi_id=picked.id)
                     continue
                 exact = [p for p in candidates if p.name == term or p.id == term]
                 if len(exact) == 1:
                     used_ids.add(exact[0].id)
                     add(city, exact[0].name, categories=[exact[0].category],
-                        selected_poi_id=selected_for(exact[0]))
+                        selected_poi_id=exact[0].id)
                 else:
                     # Ambiguous: keep the raw term and no selection so A returns
                     # candidates and B asks the organizer to choose explicitly.
                     add(city, term)
 
-        # 2) Give every city at least `quota` places so a later city is not
-        #    crowded out by the first one (C feedback #1). Leave slots for the
-        #    per-city meal lookup added below.
-        meal_slots = len(cities)
-        quota = max(1, (10 - meal_slots) // len(cities))
-        counts = {city: 0 for city in cities}
-        for place in places:
-            counts[place.city] = counts.get(place.city, 0) + 1
+        # Restaurant discovery runs before optional sightseeing consumes the budget.
         for city in cities:
-            for poi in self.catalog.list_pois(city, limit=20):
-                if len(places) >= 10:
-                    break
-                if counts[city] >= quota:
-                    break
-                if poi.id in excluded or poi.id in used_ids or poi.category == "meal":
-                    continue
-                used_ids.add(poi.id)
-                add(city, poi.name, categories=[poi.category], selected_poi_id=poi.id)
-                counts[city] += 1
+            if len(places) < 10:
+                add(city, "餐厅", categories=["meal"],
+                    nearby_place_keys=[p.key for p in places if p.city == city][:3])
 
-        # 3) One meal lookup per city so lunch/dinner can cite concrete places
-        #    (C feedback). Offline/no result becomes "餐厅待选/自由安排".
+        # A base place anchors each city without a required stop. Additional
+        # recommendations are collected separately so they cannot consume
+        # the ten slots in the initial, identity-sensitive supply request.
+        avoid = self._constraints(context)["avoid"]
+        cities_with_visits = {p.city for p in places if p.categories != ["meal"]}
         for city in cities:
-            if len(places) >= 10:
-                break
-            add(city, "餐厅", categories=["meal"])
+            if city in cities_with_visits or len(places) >= 10:
+                continue
+            candidates = sorted(self.catalog.list_pois(city, limit=100),
+                                key=lambda p: getattr(p, "longitude", None) is None)
+            seed = next((p for p in candidates if p.id not in excluded and p.id not in used_ids
+                         and visit_candidate(p, avoid)), None)
+            if seed:
+                used_ids.add(seed.id)
+                add(city, seed.name, categories=[seed.category], selected_poi_id=seed.id)
 
-        if not places:
-            raise PlannerError("目录中找不到这些城市的可用地点")
         return PlanningDataRequest(
             visit_date=date.fromisoformat(context.trip.start_date),
             places=places[:10],
@@ -449,22 +505,48 @@ class BPlanningProvider:
             max_requests=12,
         )
 
-    def _prepare(self, context: PlanningInput, request: PlanningDataRequest) -> PlanningDataBundle:
+    def _supply(self, context: PlanningInput, request: PlanningDataRequest) -> PlanningDataBundle:
         service = self._data()
+        if not self.bind_run:
+            return service.prepare(request)
+        if not context.run_id:
+            raise PlannerError("规划上下文缺少 run_id，无法绑定任务供数")
+        return service.prepare_for_run(context.trip.id, context.run_id, request)
+
+    def _prepare(self, context: PlanningInput, request: PlanningDataRequest) -> PlanningDataBundle:
         try:
-            if self.bind_run:
-                if not context.run_id:
-                    raise PlannerError("规划上下文缺少 run_id，无法绑定任务供数")
-                bundle = service.prepare_for_run(context.trip.id, context.run_id, request)
-            else:
-                bundle = service.prepare(request)
-            if request.allow_online and any(i.code in SERVICE_ERROR_CODES for i in bundle.issues):
-                offline = request.model_copy(update={"allow_online": False})
-                bundle = (service.prepare_for_run(context.trip.id, context.run_id, offline)
-                          if self.bind_run else service.prepare(offline))
+            bundle = self._supply(context, request)
+            errors = [i for i in bundle.issues if i.code in SERVICE_ERROR_CODES or i.code == "missing_key"]
+            explicit = {p.key for p in request.places if p.selected_poi_id}
+            unmatched = [i for i in bundle.issues if i.code == "no_reliable_match" and i.place_key in explicit]
+            if request.allow_online and unmatched:
+                # A's match failure is about the map identity. The already
+                # selected local place can still be used with unverified travel.
+                errors.extend(unmatched)
+            if request.allow_online and errors:
+                # Keep successful online facts. Consult the local catalog only
+                # for queries affected by a provider or request-budget failure.
+                keys = {i.place_key for i in errors}
+                missing = [p for p in request.places if p.key in keys or None in keys]
                 bundle = copy.deepcopy(bundle)
+                if missing:
+                    missing_keys = {p.key for p in missing}
+                    missing = [p.model_copy(update={"nearby_place_keys": [key for key in p.nearby_place_keys if key in missing_keys]})
+                               for p in missing]
+                    offline = request.model_copy(update={"allow_online": False, "places": missing, "legs": []})
+                    fallback = self._supply(context, offline)
+                    retained = {p.key: p for p in bundle.places if p.status in {"resolved", "ambiguous"}}
+                    replacements = {p.key: p for p in fallback.places if p.key not in retained}
+                    retained.update(replacements)
+                    original = {p.key: p for p in bundle.places}
+                    original.update(retained)
+                    bundle.places = [original[p.key] for p in request.places if p.key in original]
+                    bundle.issues = [i for i in bundle.issues if i.place_key not in replacements and i not in errors]
+                    bundle.issues.extend(i for i in fallback.issues if i.place_key in replacements)
                 bundle.issues.append(DataIssue(code="online_lookup_unavailable", blocking=False,
-                    message="在线地点查询暂不可用；已改用本地资料和待核实安排，未将缺失数据视为已验证"))
+                    message=("部分地点未匹配到可靠的地图记录，已保留选定的目录地点；坐标与交通待核实。"
+                             if errors == unmatched else
+                             f"部分在线地点查询暂不可用（{errors[0].message}）。已保留可用结果，缺失项待核实。")))
             # A reports missing entities truthfully. B may retain ONLY exact
             # user-specified requirements as explicitly unverified draft nodes.
             pending = self._unverified_entries(context, bundle)
@@ -495,18 +577,46 @@ class BPlanningProvider:
                 for p in bundle.places
                 if p.status in {"not_found", "unavailable"} and p.query in required]
 
-    def _with_legs(self, context: PlanningInput, request: PlanningDataRequest,
-                   first_bundle: PlanningDataBundle) -> PlanningDataBundle:
-        """A_DELIVERY 4.2: resolve places first, then bounded directed legs."""
-        keys = [place.key for place in first_bundle.places if place.selected is not None]
-        if len(keys) < 2:
-            return first_bundle
-        legs = [LegQuery(from_key=left, to_key=right, mode="transit")
-                for left, right in zip(keys, keys[1:])][:30]
-        payload = request.model_dump(mode="json")
-        payload["revision"] = min(100, request.revision + 1)
-        payload["legs"] = [leg.model_dump(mode="json") for leg in legs]
-        return self._prepare(context, PlanningDataRequest.model_validate(payload))
+    def _check_transfers(self, context: PlanningInput, plan: Plan, request: PlanningDataRequest) -> Plan:
+        return add_logistics(context, plan, self.catalog, self._supply, self._constraints(context), request.allow_online)
+
+    def _fit_meal_budget(self, context, plan, allowed, transport_reserve=0):
+        constraints = self._constraints(context)
+        limit = constraints["budget_per_member"]
+        if limit is None or plan.estimated_cost_per_member + transport_reserve <= limit:
+            return
+        required = set(constraints["must_visit"])
+        meals = [n for day in plan.days for n in day.nodes if n.type == "meal" and n.poi_id
+                 and n.poi_id not in required and n.title not in required]
+        changed = False
+        for meal in sorted(meals, key=lambda n: -n.estimated_cost):
+            if plan.estimated_cost_per_member + transport_reserve <= limit:
+                break
+            origin = self.catalog.get_poi(meal.poi_id)
+            if not origin or getattr(origin, "longitude", None) is None:
+                continue
+            alternatives = []
+            for item in allowed.values():
+                price = item.get("reference_cost_cny")
+                if (item['category'] != 'meal' or item['city'] != meal.city or price is None
+                        or price >= meal.estimated_cost or item['id'] in constraints['avoid'] or item['name'] in constraints['avoid']):
+                    continue
+                nearby = self.catalog.get_poi(item['id'])
+                if nearby and getattr(nearby, "longitude", None) is not None and hypot(
+                        (nearby.longitude - origin.longitude) * 100_000, (nearby.latitude - origin.latitude) * 111_000) <= 1800:
+                    alternatives.append(item)
+            if not alternatives:
+                continue
+            replacement = min(alternatives, key=lambda item: item["reference_cost_cny"])
+            amount = replacement["reference_cost_cny"]
+            plan.estimated_cost_per_member = round(plan.estimated_cost_per_member - meal.estimated_cost + amount, 2)
+            plan.summary = plan.summary.replace(meal.title, replacement["name"])
+            meal.poi_id, meal.title = replacement["id"], replacement["name"]
+            meal.description = "为预留交通预算，选用同区域的用餐候选。口味与实际账单待核实。\n" + _meal_reference_note(replacement)
+            meal.estimated_cost, meal.cost_status = amount, "estimated"
+            changed = True
+        if changed:
+            plan.warnings = [w for w in plan.warnings if not w.startswith("供数提示｜用餐参考人均：")]
 
     @staticmethod
     def _questions(bundle: PlanningDataBundle, target_version=1) -> list[DecisionQuestion]:
@@ -628,19 +738,36 @@ class BPlanningProvider:
             "suggested_minutes": getattr(poi, "suggested_minutes", None),
         }
 
-    def _spec(self, context: PlanningInput, bundle: PlanningDataBundle, pois: list) -> dict:
+    def _spec(self, context: PlanningInput, bundle: PlanningDataBundle, pois: list, recommendations=None) -> dict:
         entries = [self._poi_entry(poi) for poi in pois] + self._unverified_entries(context, bundle)
+        coordinates = [p for p in pois if getattr(p, "coordinate_system", None) == "GCJ-02"
+                       and p.longitude is not None and p.latitude is not None]
         meal_seen = {p["id"] for p in entries}
         for place in bundle.places:
             for poi in list(place.candidates or []):
                 if poi.category == "meal" and poi.id not in meal_seen:
                     meal_seen.add(poi.id)
-                    entries.append(self._poi_entry(poi))
+                    entry = self._poi_entry(poi)
+                    if getattr(poi, "coordinate_system", None) == "GCJ-02" and poi.longitude is not None and poi.latitude is not None:
+                        entry["near_place_ids"] = [p.id for p in coordinates if p.city == poi.city
+                            and hypot((p.longitude - poi.longitude) * 100_000, (p.latitude - poi.latitude) * 111_000) <= 1800]
+                    entries.append(entry)
+        start = date.fromisoformat(context.trip.start_date)
+        by_id = {p.id: p for p in pois}
+        for entry in entries:
+            poi = by_id.get(entry["id"])
+            if isinstance(poi, Poi):
+                assessments = [opening_for_date(poi, start + timedelta(days=offset))
+                               for offset in range(context.trip.days)]
+                entry["opening_by_date"] = {item.visit_date.isoformat():
+                    {"status": item.status, "windows": item.windows, "last_entry": item.last_entry}
+                    for item in assessments}
         return {
             "trip": self._trip_brief(context),
             "target_version": context.target_version,
             "constraints": self._constraints(context),
             "pois": entries,
+            **(recommendations or {}),
             "legs": [
                 {
                     "index": leg.index,
@@ -654,8 +781,8 @@ class BPlanningProvider:
             "previous_plan": context.previous_plan.model_dump(mode="json") if context.previous_plan else None,
             "feedback": [{"decision": f.decision, "content": f.content, "node_id": f.node_id}
                          for f in context.feedback],
-            "decisions": [{"question": d.question, "interpretation": d.interpretation}
-                          for d in context.decisions],
+            "decisions": [{"question": d.question, "conclusion": d.content, "interpretation": d.interpretation}
+                          for d in context.decisions if d.status == "confirmed"],
         }
 
     def _finalize(self, context: PlanningInput, raw: Any, allowed: dict[str, dict],
@@ -666,23 +793,29 @@ class BPlanningProvider:
         data["id"] = f"{context.trip.id}-v{context.target_version}"
         data["trip_id"] = context.trip.id
         data["version"] = context.target_version
+        if isinstance(data.get("summary"), str):
+            data["summary"] = without_lodging_summary(_without_model_prices(data["summary"]))
         if not isinstance(data.get("days"), list):
             raise PlannerError("模型输出缺少 days 数组")
         try:
             data["score"] = int(data.get("score") or 80)
             for day in data["days"]:
                 day["day"] = int(day["day"])
+                day.pop("transfers", None)
                 for node in day["nodes"]:
+                    if node.get("type") not in {"poi", "meal", "rest", "intercity_transport"}:
+                        raise ValueError("不支持的行程节点类型")
                     node["estimated_cost"] = float(node.get("estimated_cost") or 0)
+                    node["description"] = _without_model_prices(node.get("description"))
         except (TypeError, ValueError, KeyError, AttributeError) as error:
             raise PlannerError("模型输出字段类型不符合 Plan 结构") from error
 
-        verified_total = 0.0
         estimated_items: list[tuple[str, float]] = []
         reference_items: list[tuple[str, float]] = []
         unknown_poi = 0
         pending = {(p["name"], p["city"]) for p in unverified_entries}
         pending_warnings = []
+        self._remove_repeated_visits(data["days"], allowed, pending)
         for day in data["days"]:
             for node in day["nodes"]:
                 if (node.get("title"), node.get("city")) in pending:
@@ -701,11 +834,14 @@ class BPlanningProvider:
                         unknown_poi += 1
                         pending_warnings.append(f"{UNVERIFIED_PREFIX}「{node['title']}」尚无可靠地点记录；当前仅为需求安排草稿，不能视为已核实可游览，费用未知且未计入已知费用合计")
                         continue
-                    node["cost_status"] = ("estimated" if cost > 0 else
-                                           "not_assessed" if node.get("type") == "rest" else "unknown")
+                    if node.get("type") == "rest":
+                        node["estimated_cost"] = 0.0
+                        node["cost_status"] = "not_assessed"
+                        continue
+                    node["cost_status"] = "estimated" if cost > 0 else "unknown"
                     # meal / intercity_transport etc. have no catalog price
                     # source; their cost is an AI estimate, not a verified fact.
-                    if cost > 0 and node.get("type") != "rest":
+                    if cost > 0:
                         estimated_items.append((node.get("title") or "未命名项目", cost))
                     continue
                 if poi_id not in allowed:
@@ -729,10 +865,7 @@ class BPlanningProvider:
                         node["estimated_cost"] = float(ref)
                         node["cost_status"] = "estimated"
                         reference_items.append((node["title"], float(ref)))
-                        source = meta.get("reference_cost_source") or {}
-                        stamp = meta.get("reference_cost_observed_at") or "未提供"
-                        note = f"参考人均约 {float(ref):.2f} 元/人；来源：{source.get('note', '参考消费数据')} {source.get('url', '')}；查询时间：{stamp}；非确定账单。"
-                        node["description"] = (node.get("description") or "") + "\n" + note
+                        node["description"] = (node.get("description") or "") + "\n" + _meal_reference_note(meta)
                     continue
                 ticket = meta.get("ticket_cny")
                 if ticket is None:
@@ -742,13 +875,12 @@ class BPlanningProvider:
                 else:
                     node["estimated_cost"] = float(ticket)
                     node["cost_status"] = "verified"
-                    verified_total += float(ticket)
 
         total = round(sum(float(n.get("estimated_cost") or 0)
                           for d in data["days"] for n in d["nodes"]), 2)
         data["estimated_cost_per_member"] = total
 
-        warnings = [w for w in (list(data.get("warnings") or []) + list(extra_warnings))
+        warnings = [w for w in ([w for w in (data.get("warnings") or []) if not PRICE_CLAIM.search(w)] + list(extra_warnings))
                     if not (w.startswith("供数提示｜费用含 AI 估算")
                             or w.startswith(f"{UNVERIFIED_PREFIX}费用待核实")
                             or w.startswith("供数提示｜用餐参考人均："))]
@@ -771,20 +903,54 @@ class BPlanningProvider:
             raise PlannerError("模型输出不符合 Plan 结构") from error
 
     @staticmethod
-    def _blocked_ids(bundle: PlanningDataBundle, codes: frozenset) -> set[str]:
-        blocked_keys = {issue.place_key for issue in bundle.issues
-                        if issue.code in codes and issue.place_key}
-        return {place.selected.id for place in bundle.places
-                if place.selected is not None and place.key in blocked_keys}
+    def _remove_repeated_visits(days, allowed, pending):
+        seen = set()
+        for day in days:
+            nodes = []
+            for node in day["nodes"]:
+                identity = node.get("poi_id")
+                place = allowed.get(identity)
+                text = (node.get("title"), node.get("city"))
+                if text in pending or (place and place["category"] in SIGHTSEEING_CATEGORIES) or (
+                    place and place["category"] != "meal" and node.get("type") == "poi"
+                ):
+                    key = text if text in pending else identity
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                nodes.append(node)
+            if not nodes and day["nodes"]:
+                nodes.append({**day["nodes"][0], "poi_id": None, "type": "rest", "title": "自由活动",
+                              "estimated_cost": 0, "cost_status": "not_assessed", "inspirations": [],
+                              "description": "保留可自由安排的时段。"})
+            day["nodes"] = nodes
 
-    @staticmethod
-    def _raise_on_service_or_hard(bundle: PlanningDataBundle, *, allow_replace: bool = False):
-        service = [i for i in bundle.issues if i.code in SERVICE_ERROR_CODES]
-        if service:
-            raise PlannerError(f"供数服务失败：{service[0].message}")
-        hard = [i for i in bundle.issues if i.code in HARD_BLOCK_CODES]
-        if hard:
-            raise PlannerError(f"数据阻塞，需替换地点或调整路线：{hard[0].message}")
+    def _screen_supply(self, context, request, bundle):
+        bundle = copy.deepcopy(bundle)
+        required = set(self._constraints(context)["must_visit"])
+        selected_queries = {p.key: p for p in request.places}
+        required_keys = {p.key for p in request.places if p.query in required or p.selected_poi_id in required}
+        start = date.fromisoformat(context.trip.start_date)
+        closed = set()
+        for place in bundle.places:
+            poi = place.selected
+            affected = next((i for i in bundle.issues if i.code == "place_closed" and i.place_key == place.key), None)
+            if not affected:
+                continue
+            if (isinstance(poi, Poi) and context.trip.days > 1 and any(
+                    opening_for_date(poi, start + timedelta(days=n)).status != "closed"
+                    for n in range(context.trip.days))):
+                bundle.issues.remove(affected)
+            elif place.key in required_keys:
+                raise PlannerError(f"数据阻塞：「{place.query}」在本次旅行可安排日期内关闭，请更换日期或地点。")
+            else:
+                closed.add(place.key)
+        optional = {p.key for p in bundle.places if p.key in selected_queries and p.key not in required_keys
+                    and selected_queries[p.key].categories != ["meal"] and p.status != "resolved"}
+        removed = closed | optional
+        bundle.places = [p for p in bundle.places if p.key not in removed]
+        bundle.issues = [i for i in bundle.issues if i.place_key not in removed]
+        return bundle
 
     def generate(self, context: PlanningInput):
         context = replace(context, preferences=effective_preferences(
@@ -793,42 +959,41 @@ class BPlanningProvider:
             return questions
         if questions := self._city_questions(context):
             return questions
-        excluded: set[str] = set()
-        request, bundle = None, None
-        for attempt in range(2):
-            request = self._build_request(context, excluded)
-            bundle = self._prepare(context, request)
-            if bundle.status == "needs_clarification":
-                questions = self._questions(bundle, context.target_version)
-                if questions:
-                    return questions
-            service = [i for i in bundle.issues if i.code in SERVICE_ERROR_CODES]
-            if service:
-                raise PlannerError(f"供数服务失败：{service[0].message}")
-            hard = [i for i in bundle.issues if i.code in HARD_BLOCK_CODES]
-            if hard:
-                blocked = self._blocked_ids(bundle, HARD_BLOCK_CODES)
-                if attempt == 0 and blocked:
-                    excluded |= blocked
-                    continue
-                raise PlannerError(f"数据阻塞，需替换地点或调整路线：{hard[0].message}")
-            break
+        request = self._build_request(context)
+        bundle = self._screen_supply(context, request, self._prepare(context, request))
+        if questions := self._questions(bundle, context.target_version):
+            return questions
+        service = [i for i in bundle.issues if i.code in SERVICE_ERROR_CODES]
+        if service:
+            raise PlannerError(f"供数服务失败：{service[0].message}")
+        hard = [i for i in bundle.issues if i.code in HARD_BLOCK_CODES or i.code == "invalid_selection"]
+        if hard:
+            raise PlannerError(f"数据阻塞，需替换地点或调整路线：{hard[0].message}")
+        bundle, recommendations = expand_candidates(context, request, bundle, self.catalog, self._supply, self._constraints(context))
         pending = self._unverified_entries(context, bundle)
-        if not [place for place in bundle.places if place.selected is not None] and not pending:
-            raise PlannerError("供数不可用：没有可核实的目录地点")
-        bundle = self._with_legs(context, request, bundle)
-        self._raise_on_service_or_hard(bundle)
         pois = [place.selected for place in bundle.places if place.selected is not None]
         if not pois and not pending:
-            raise PlannerError("供数不可用：二次取证后没有可核实的目录地点")
-        spec = self._spec(context, bundle, pois)
+            raise PlannerError("供数不可用：没有可核实的目录地点")
+        spec = self._spec(context, bundle, pois, recommendations)
         raw = self.planner.plan(spec)
         allowed = {poi.id: self._poi_entry(poi) for poi in pois}
         for place in bundle.places:
             for poi in list(place.candidates or []):
                 if poi.category == "meal" and poi.id not in allowed:
                     allowed[poi.id] = self._poi_entry(poi)
-        return self._finalize(context, raw, allowed, self._warnings(bundle), pending)
+        warnings = self._warnings(bundle)
+        try:
+            plan = self._finalize(context, raw, allowed, warnings, pending)
+        except PlannerError as error:
+            if not isinstance(self.planner, DeepSeekPlanner) or not isinstance(raw, dict):
+                raise
+            # A proposed node can be structurally valid JSON but have no
+            # trustworthy catalog identity. Give the real model one attempt to
+            # correct its output within the same frozen candidate list.
+            revised = self.planner.repair(spec, raw, [{"code": "invalid_model_output", "message": str(error)}])
+            plan = self._finalize(context, revised, allowed, warnings, pending)
+        self._fit_meal_budget(context, plan, allowed)
+        return self._check_transfers(context, plan, request)
 
     def repair(self, context: PlanningInput, plan: Plan, issues):
         context = replace(context, preferences=effective_preferences(
@@ -838,9 +1003,13 @@ class BPlanningProvider:
         # normalized instead of being re-read from the raw catalog (C feedback #2).
         pois: list[dict] = []
         pending = []
+        request = None
+        bundle = None
+        recommendations = None
         try:
             request = self._build_request(context)
-            bundle = self._prepare(context, request)
+            bundle = self._screen_supply(context, request, self._prepare(context, request))
+            bundle, recommendations = expand_candidates(context, request, bundle, self.catalog, self._supply, self._constraints(context))
             pending = self._unverified_entries(context, bundle)
             pois = [self._poi_entry(p)
                     for place in bundle.places if place.selected is not None
@@ -862,7 +1031,7 @@ class BPlanningProvider:
                      "reference_cost_cny": None,
                      "suggested_minutes": None}
                     for day in plan.days for node in day.nodes if node.poi_id]
-        spec = {
+        spec = self._spec(context, bundle, [p.selected for p in bundle.places if p.selected is not None], recommendations) if bundle and bundle.places else {
             "trip": self._trip_brief(context),
             "target_version": context.target_version,
             "constraints": self._constraints(context),
@@ -873,9 +1042,21 @@ class BPlanningProvider:
                           for d in context.decisions],
             "previous_plan": plan.model_dump(mode="json"),
         }
-        raw = self.planner.repair(spec, plan.model_dump(mode="json"), problem)
+        if not spec["pois"]:
+            spec["pois"] = pois + pending
+        spec["previous_plan"] = None  # DeepSeek repair receives the current draft separately.
+        if any(item.get("code") == "budget_exceeded" for item in problem):
+            spec["budget_repair"] = {
+                "current_included_cost_per_member": plan.estimated_cost_per_member,
+                "transport_reference_per_member": plan.transport_cost_per_member,
+                "action": "保留必去地点和用餐需求，按候选真实参考金额更换较贵餐馆，留出已计入交通费用。",
+            }
+        draft = plan.model_dump(mode="json", exclude={"days": {"__all__": {"transfers": True}}})
+        raw = self.planner.repair(spec, draft, problem)
         allowed = {p["id"]: p for p in pois}
-        return self._finalize(context, raw, allowed, list(plan.warnings), pending)
+        repaired = self._finalize(context, raw, allowed, list(plan.warnings), pending)
+        self._fit_meal_budget(context, repaired, allowed, plan.transport_cost_per_member)
+        return self._check_transfers(context, repaired, request) if request else repaired
 
     def interpret(self, question, content: str) -> str:
         effects = getattr(question, "option_effects", [])
@@ -888,30 +1069,31 @@ class BPlanningProvider:
             changes += [f'本次放宽“{term}”的避开要求' for term in effect.waive_avoid]
             changes += [f'“{term}”按成员要求安排在{city}，地点及费用仍待核实'
                         for term, city in effect.assign_must_visit_city.items()]
-            text = ("【协商结论解读（待发起人确认）】\n"
-                    f"待决策事项：{question.question}\n"
-                    f"发起人提交的群聊结论：{content}\n"
-                    f"本次明确选择：{question.options[selected]}\n"
-                    "确认后生效的取舍：" + "；".join(changes) + "。\n"
-                    "以上取舍仅在确认这版解读后用于规划和校验；原始需求记录不变，"
-                    "其余预算、可参与时间、步行及其他地点要求保持不变。")
+            matching = "确认后生效的取舍：" + "；".join(changes) + "。"
+            analysis = self._try_model_interpretation(question, content)
+            lead = analysis or f"发起人提交的群聊结论：{content}"
+            text = f"{lead}\n\n{matching}\n其他原始硬约束保持不变。"
             if len(text) > 4000:
                 raise PlannerError("协商解读超过 4000 字符，请缩短讨论结论")
             return text
         # Free-text branch: prefer the real model's analysis, fall back to a
         # plain, developer-jargon-free summary if the model is unavailable.
-        if isinstance(self.planner, DeepSeekPlanner):
-            try:
-                text = self._interpret_with_model(question, content)
-                if len(text) > 4000:
-                    raise PlannerError("协商解读超过 4000 字符，请缩短讨论结论")
-                return text
-            except PlannerError:
-                pass
+        if analysis := self._try_model_interpretation(question, content):
+            return analysis
         text = self.review.interpret_consensus(question, content)
         if not isinstance(text, str) or not text.strip() or len(text) > 4000:
             raise PlannerError("协商解读结果为空或超过 4000 字符")
         return text.strip()
+
+    def _try_model_interpretation(self, question, content):
+        if isinstance(self.planner, DeepSeekPlanner):
+            try:
+                text = self._interpret_with_model(question, content).strip()
+                if 0 < len(text) <= 2500:
+                    return text
+            except PlannerError:
+                pass
+        return None
 
     def _interpret_with_model(self, question, content: str) -> str:
         data = question.model_dump() if hasattr(question, "model_dump") else dict(question or {})

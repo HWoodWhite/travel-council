@@ -1,6 +1,15 @@
+import re
 from typing import List, Literal, Optional
 
-from pydantic import BaseModel, Field, computed_field
+from pydantic import BaseModel, Field, computed_field, model_validator
+
+
+def without_lodging_summary(text: str) -> str:
+    clauses = re.split(r"(?<=[，。；！？\n])", text)
+    kept = [clause for clause in clauses if not re.search(
+        "入住|退房|住宿|酒店待选|酒店候选|回酒店|返回酒店|从酒店出发", clause
+    )]
+    return "".join(kept).rstrip("，；")
 
 
 def unverified_cost_warnings(warnings: List[str]) -> List[str]:
@@ -42,11 +51,40 @@ class TimelineNode(BaseModel):
         return "catalog" if self.poi_id else "unverified"
 
 
+TravelMode = Literal["walking", "transit", "driving"]
+
+
+class TransferOption(BaseModel):
+    mode: TravelMode
+    duration_minutes: int | None = Field(default=None, gt=0)
+    walking_minutes: int | None = Field(default=None, ge=0)
+    reference_cost_per_member_cny: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    taxi_cost_per_vehicle_cny: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    note: str | None = None
+
+
+class PlanTransfer(BaseModel):
+    from_node_id: str
+    to_node_id: str
+    from_title: str
+    to_title: str
+    departure_time: str
+    options: list[TransferOption] = Field(default_factory=list, max_length=3)
+    selected_mode: TravelMode | None = None
+    adjusted_minutes: int = Field(default=0, ge=0)
+    requires_review: bool = False
+
+    @property
+    def selected(self) -> TransferOption | None:
+        return next((option for option in self.options if option.mode == self.selected_mode), None)
+
+
 class PlanDay(BaseModel):
     day: int
     city: str
     theme: str
     nodes: List[TimelineNode]
+    transfers: list[PlanTransfer] = Field(default_factory=list, max_length=20)
 
 
 class Plan(BaseModel):
@@ -60,6 +98,47 @@ class Plan(BaseModel):
     summary: str
     warnings: List[str] = Field(default_factory=list)
     days: List[PlanDay]
+
+    @model_validator(mode="before")
+    @classmethod
+    def read_legacy_itinerary(cls, value):
+        # Local plans saved during the withdrawn lodging feature remain readable.
+        if not isinstance(value, dict) or not isinstance(value.get("days"), list):
+            return value
+        stays = {node["id"]: node for day in value["days"] if isinstance(day, dict)
+                 for node in day.get("nodes", []) if isinstance(node, dict) and node.get("type") == "hotel"}
+        if not stays:
+            return value
+        days, removed_labels = [], set()
+        for day in value["days"]:
+            nodes = [n for n in day["nodes"] if n["id"] not in stays]
+            nodes = [{**n, "description": "就近休息。"} if n.get("description") == "就近休息，晚间入住安排另列。" else n
+                     for n in nodes]
+            transfers = []
+            for leg in day.get("transfers", []):
+                if leg["from_node_id"] in stays or leg["to_node_id"] in stays:
+                    removed_labels.add(f"「{leg['from_title']} → {leg['to_title']}」")
+                else:
+                    transfers.append(PlanTransfer.model_validate(leg))
+            days.append({**day, "nodes": nodes, "transfers": transfers})
+        total = sum(float(n.get("estimated_cost") or 0) for day in days for n in day["nodes"])
+        total += sum(leg.selected.reference_cost_per_member_cny or 0 for day in days for leg in day["transfers"]
+                     if leg.selected is not None)
+        removed_titles = {f"「{node['title']}」" for node in stays.values()}
+        warnings = [w for w in value.get("warnings", []) if not (
+            w.startswith("待核实｜住宿：")
+            or w.startswith("待核实｜行程交通：") and any(label in w for label in removed_labels)
+            or w.startswith("「") and any(w.startswith(title) for title in removed_titles)
+        )]
+        summary = value.get("summary")
+        return {**value, "days": days, "warnings": warnings, "estimated_cost_per_member": round(total, 2),
+                "summary": without_lodging_summary(summary) if isinstance(summary, str) else summary}
+
+    @computed_field
+    @property
+    def transport_cost_per_member(self) -> float:
+        return round(sum(selected.reference_cost_per_member_cny or 0 for day in self.days for leg in day.transfers
+                         if (selected := leg.selected) is not None), 2)
 
     @computed_field
     @property

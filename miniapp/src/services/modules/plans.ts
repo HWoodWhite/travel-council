@@ -21,6 +21,8 @@ export const planApi = {
     request<RunView>(`/api/trips/${encodeURIComponent(tripId)}/planning-runs`, { method: 'POST', data }),
   getRun: (tripId: string, runId: string) =>
     request<RunView>(`/api/trips/${encodeURIComponent(tripId)}/planning-runs/${encodeURIComponent(runId)}`),
+  getLatestRun: (tripId: string) =>
+    request<RunView | null>(`/api/trips/${encodeURIComponent(tripId)}/planning-runs/latest`),
   revise: (tripId: string, data: RunRequest) =>
     request<RunView>(`/api/trips/${encodeURIComponent(tripId)}/revise`, { method: 'POST', data }),
   listVersions: (tripId: string) =>

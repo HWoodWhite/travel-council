@@ -45,6 +45,10 @@ class CatalogService:
                         previous = node
                         continue
                     routes = self.catalog.get_routes(previous.poi_id, node.poi_id)
+                    selected = next((t.selected_mode for t in day.transfers
+                                     if (t.from_node_id, t.to_node_id) == (previous.id, node.id)), None)
+                    if selected:
+                        routes = [route for route in routes if route.mode == selected]
                     # Plan has no transport-mode field. Only unambiguous,
                     # verified evidence can be supplied to the Validator.
                     candidates = [r for r in routes if r.quality == "verified"

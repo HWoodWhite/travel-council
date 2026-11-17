@@ -15,6 +15,9 @@ class PlaceQuery(CatalogModel):
     city: str = Field(min_length=1, max_length=40)
     query: str = Field(min_length=2, max_length=80)
     selected_poi_id: str | None = None
+    nearby_place_keys: list[str] = Field(default_factory=list, max_length=3)
+    local_area_only: bool = False
+    enrich_details: bool = True
     visit_date: date | None = None
     categories: list[Literal["attraction", "museum", "park", "meal", "hotel", "transport", "other"]] = Field(default_factory=lambda: ["attraction", "museum", "park"], min_length=1, max_length=7)
     required_fields: list[RequiredField] = Field(default_factory=lambda: ["coordinates", "opening"])
@@ -47,6 +50,18 @@ class PlanningDataRequest(CatalogModel):
         keys = [p.key for p in self.places]
         if len(keys) != len(set(keys)):
             raise ValueError("地点key必须唯一")
+        previous = {}
+        for place in self.places:
+            nearby = place.nearby_place_keys
+            discoverable = (place.categories == ["meal"]
+                            or set(place.categories) <= {"attraction", "museum", "park"})
+            if nearby and (not discoverable or place.selected_poi_id
+                           or len(nearby) != len(set(nearby))
+                           or any(previous.get(key) != place.city for key in nearby)):
+                raise ValueError("周边查询须引用同城且已排在前面的地点key")
+            if place.local_area_only and not nearby:
+                raise ValueError("只查周边时须指定中心地点")
+            previous[place.key] = place.city
         unique = set()
         for leg in self.legs:
             key = (leg.from_key, leg.to_key, leg.mode, leg.service_date, leg.departure_time)

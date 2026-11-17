@@ -24,19 +24,30 @@ def matching_identity(local, mapped):
         return re.sub(r"[\s·•()（）,，\-—_]+", "", unicodedata.normalize("NFKC", value or "")).casefold()
     names = {normalized(n) for n in [local.name, *local.aliases]}
     alternatives = {normalized(n) for n in [mapped.name, *mapped.aliases]}
-    if not names.intersection(alternatives) or local.city != mapped.city or local.category != mapped.category:
+    names_match = names.intersection(alternatives) - {""}
+    reviewed_category_overlap = ({local.category, mapped.category} == {"museum", "attraction"}
+                                 and bool(local.address and mapped.address)
+                                 and bool({normalized(n) for n in local.aliases}.intersection(alternatives) - {""}))
+    if not names_match or local.city != mapped.city or (local.category != mapped.category and not reviewed_category_overlap):
         return False
     for field in ("province", "district"):
         left, right = getattr(local, field), getattr(mapped, field)
         if left and right and normalized(left) != normalized(right):
             return False
     if local.address and mapped.address:
-        def address(value):
+        def address(poi):
             # Navigation hints are not part of the postal address. Preserve
             # other qualifiers (e.g. floor/branch) and the original source text.
-            return normalized(re.sub(r"[（(][^）)]*(?:地铁|步行|导航|附近)[^）)]*[）)]", "", value))
-        left, right = address(local.address), address(mapped.address)
-        if left not in right and right not in left:
+            value = normalized(re.sub(r"[（(][^）)]*(?:地铁|步行|导航|附近)[^）)]*[）)]", "", poi.address))
+            if poi.city:
+                value = re.sub(r"^" + re.escape(normalized(poi.city)) + r"市?", "", value)
+            if poi.district:
+                value = value.removeprefix(normalized(poi.district))
+            return value
+        left, right = address(local), address(mapped)
+        if not left or not right or (left not in right and right not in left):
+            return False
+        if reviewed_category_overlap and not (re.search(r"\d+号", left) and re.search(r"\d+号", right)):
             return False
     return True
 
@@ -205,7 +216,7 @@ class MapDataService:
                 return cached
         return None
 
-    def route(self, origin_id, destination_id, *, mode="walking", service_date=None, departure_time=None, refresh=False):
+    def route(self, origin_id, destination_id, *, mode="walking", service_date=None, departure_time=None, refresh=False, quick=False):
         if not refresh:
             cached = self.cached_route(origin_id, destination_id, mode=mode, service_date=service_date, departure_time=departure_time)
             if cached is not None:
@@ -213,8 +224,9 @@ class MapDataService:
         origin, destination = self.catalog.get_poi(origin_id), self.catalog.get_poi(destination_id)
         if origin is None or destination is None:
             raise MapDataError("起终点不存在")
+        options = {"quick": True} if quick else {}
         route = self._client().route(origin, destination, mode=mode,
-                                     service_date=service_date, departure_time=departure_time)
+                                     service_date=service_date, departure_time=departure_time, **options)
         self.catalog.import_catalog(CatalogImport(routes=[route]))
         return route
 

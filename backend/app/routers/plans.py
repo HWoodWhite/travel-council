@@ -73,6 +73,11 @@ def revise_plan(trip_id: str, payload: RunRequest, tasks: BackgroundTasks, user:
     return run
 
 
+@router.get("/{trip_id}/planning-runs/latest", response_model=RunView | None)
+def latest_planning_run(trip_id: str, user: User = Depends(get_current_user)):
+    return business_service.latest_planning_run(trip_id, user)
+
+
 @router.get("/{trip_id}/planning-runs/{run_id}", response_model=RunView)
 def get_planning_run(trip_id: str, run_id: str, user: User = Depends(get_current_user)):
     return business_service.get_run(trip_id, run_id, user)

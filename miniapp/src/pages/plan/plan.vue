@@ -29,6 +29,7 @@
         <text class="plan-name">{{ activePlan.name }}</text>
         <text class="plan-summary">{{ activePlan.summary }}</text>
         <view class="metrics"><view><text>{{ activePlan.score }}</text><text>综合评分</text></view><view><text>¥{{ activePlan.estimated_cost_per_member }}</text><text>{{ activePlan.cost_status === 'unverified' ? '已计入费用（含估算），预算仍待核实' : '人均估算' }}</text></view><view><text>{{ paceText }}</text><text>旅行节奏</text></view></view>
+        <text v-if="activePlan.days.some(day => day.transfers?.length)" class="plan-summary">已计入人均交通参考费 ¥{{ activePlan.transport_cost_per_member ?? 0 }}</text>
       </view>
 
       <scroll-view class="day-tabs" scroll-x>
@@ -39,7 +40,19 @@
       <view v-if="currentDay" class="timeline">
         <view v-for="node in currentDay.nodes" :key="node.id" class="node">
           <view :class="['dot',node.type==='intercity_transport'?'transport':'']">{{ node.type === 'intercity_transport' ? '↗' : '•' }}</view>
-          <view class="node-card"><text class="time">{{ node.start_time }}–{{ node.end_time }}</text><text class="node-title">{{ node.title }}{{ isUnverifiedLocation(node) ? ' · 地点待核实' : '' }}</text><text class="node-copy">{{ node.description }} · {{ nodeCostText(node) }}</text><text v-if="node.inspirations.length" class="inspiration">♥ 小红书相关灵感</text><button v-if="feedbackContextAllowed" class="node-feedback" :disabled="formLocked" @click="commentOnNode(node.id)">反馈此安排</button></view>
+          <view class="node-card"><text class="time">{{ node.start_time }}–{{ node.end_time }}</text><text class="node-title">{{ node.title }}{{ isUnverifiedLocation(node) ? ' · 地点待核实' : '' }}</text><text class="node-copy">{{ node.description }} · {{ nodeCostText(node) }}</text><text v-if="node.inspirations.length" class="inspiration">♥ 小红书相关灵感</text><button v-if="feedbackContextAllowed" class="node-feedback" :disabled="formLocked" @click="commentOnNode(node.id)">反馈此安排</button>
+          </view>
+        </view>
+      </view>
+      <view v-if="currentDay?.transfers?.length" class="travel-options route-list">
+        <text class="travel-heading">交通方案</text>
+        <view v-for="leg in currentDay.transfers" :key="leg.to_node_id" class="route-group">
+          <text class="route-title">{{ leg.from_title }} → {{ leg.to_title }}</text>
+          <text class="travel-option">{{ leg.departure_time }} 出发 · {{ leg.selected_mode ? '推荐' + travelModeLabels[leg.selected_mode] : '路线待核实' }}{{ leg.adjusted_minutes ? ` · 后续安排顺延 ${leg.adjusted_minutes} 分钟` : '' }}</text>
+          <text v-for="option in leg.options" :key="option.mode" :class="['travel-option', { 'route-selected': leg.selected_mode === option.mode }]">
+            {{ travelModeLabels[option.mode] }} · {{ option.duration_minutes == null ? '耗时待核实' : `预计 ${option.duration_minutes} 分钟` }} · {{ option.reference_cost_per_member_cny == null ? '费用待核实' : `人均参考 ¥${option.reference_cost_per_member_cny}` }}
+          </text>
+          <text v-if="leg.selected_mode === 'driving'" class="travel-option">驾车费用按高德打车参考价估算，每车最多 4 人，按小队人数均摊。</text>
         </view>
       </view>
       <view v-if="activePlan.warnings.length" class="warnings">
@@ -152,11 +165,13 @@ import { useFeedback } from '../../composables/useFeedback'
 import { useRevisionRun } from '../../composables/useRevisionRun'
 import { usePlanConfirmation } from '../../composables/usePlanConfirmation'
 import { validateVersionOverview, getSelectedVersionEntry, getConfirmationSummary } from '../../services/plan-history'
-import type { Plan } from '../../types/plan'
+import type { Plan, TravelMode } from '../../types/plan'
 import { isUnverifiedLocation, nodeCostText } from '../../services/plan-cost'
 import type { Trip } from '../../types/trip'
 import type { FeedbackDecision } from '../../types/feedback'
 import type { ConfirmationPreview, RunRequest, VersionOverview } from '../../types/business'
+
+const travelModeLabels: Record<TravelMode, string> = { walking: '步行', transit: '公交地铁', driving: '驾车（打车参考）' }
 
 const activePlan = ref<Plan | null>(null)
 const currentPlan = ref<Plan | null>(null)
@@ -656,6 +671,15 @@ onUnload(stopRefreshing)
 </script>
 
 <style scoped>
+.travel-options { margin-top: 18rpx; padding: 18rpx; background: #f2f7ef; border-radius: 18rpx; }
+.route-list { margin: 24rpx 0; }
+.travel-heading, .route-title, .travel-option { display: block; }
+.travel-heading { color: #214b35; font-size: 27rpx; font-weight: 750; }
+.route-title { font-size: 24rpx; color: #243a2d; font-weight: 650; }
+.travel-option { margin-top: 7rpx; font-size: 22rpx; color: #4e6155; line-height: 1.5; }
+.route-group { margin-top: 20rpx; padding-top: 15rpx; border-top: 1rpx solid #dbe7d7; }
+.route-selected { font-weight: 750; color: #246047; }
+
 .warning-review-overlay{position:fixed;inset:0;z-index:1000;display:flex;align-items:center;justify-content:center;padding:28rpx;background:rgba(15,34,23,.5)}.warning-review-panel{box-sizing:border-box;width:100%;max-width:680rpx;max-height:88vh;padding:30rpx;border-radius:32rpx;background:#fffdf6}.warning-review-title{display:block;font-size:29rpx;font-weight:800;color:#695021}.warning-review-note{display:block;margin-top:14rpx;font-size:23rpx;line-height:1.65;color:#766b54}.warning-review-list{height:42vh;margin:22rpx 0;background:#fff4db;border-radius:18rpx}.warning-review-item{display:block;padding:18rpx 20rpx;font-size:23rpx;line-height:1.7;word-break:break-word;color:#715b31}.accept-confirmation-warnings,.cancel-confirmation-warnings{margin-top:16rpx;border-radius:20rpx;font-size:25rpx}.accept-confirmation-warnings{background:#37945a;color:white}.cancel-confirmation-warnings{background:#eaf0e4;color:#50644b}
 .manual-edit{width:100%;min-height:78rpx;display:flex;align-items:center;justify-content:center;margin:22rpx 0 0;padding:18rpx 22rpx;border-radius:24rpx;font-size:24rpx;line-height:1.5;background:#20352a;color:white}.manual-edit[disabled]{opacity:.5}
 .version-card{margin-bottom:22rpx;padding:24rpx;border-radius:28rpx;background:white;box-shadow:0 10rpx 28rpx rgba(48,93,61,.06)}.version-card .feedback-head>text:first-child{font-size:25rpx}.version-tabs{display:flex;flex-wrap:wrap;gap:12rpx;margin-top:18rpx}.version-tabs button{margin:0;padding:14rpx 22rpx;border-radius:18rpx;background:#edf3e9;color:#5e7863;font-size:22rpx;line-height:1.5}.version-tabs button.selected{background:#3a965e;color:white;font-weight:800}.version-tabs button[disabled],.history-banner button[disabled],.finalization-card button[disabled]{opacity:.5}.history-banner{margin-bottom:22rpx;padding:26rpx;border-radius:28rpx;background:#fff2dc}.history-banner>text{display:block;font-size:23rpx;line-height:1.65;color:#8c6c38}.history-banner>text:first-child{font-weight:800;font-size:27rpx}.history-banner>text+text{margin-top:10rpx}.history-banner button,.final-confirm,.direct-lock{width:100%;min-height:76rpx;display:flex;align-items:center;justify-content:center;margin:20rpx 0 0;padding:16rpx 22rpx;border-radius:22rpx;background:#20352a;color:white;line-height:1.5;font-size:24rpx}.confirmation-record{background:#eaf5e5}.confirmation-record .feedback-badge{white-space:normal;text-align:center;max-width:190rpx}.confirmation-caveat{display:block;padding:20rpx;margin-top:18rpx;border-radius:20rpx;background:#fff4df;color:#8d6c37;font-size:23rpx;line-height:1.7}.finalization-card{border:2rpx solid #d7e7cc}.final-confirm{background:#36955a;font-weight:800}.direct-lock{background:#8b6844}

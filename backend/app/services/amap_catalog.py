@@ -41,17 +41,18 @@ class AmapCatalogClient:
             from .map_usage import MapUsage
             self.usage = MapUsage(sqlite_repository)
 
-    def _get(self, path, params, *, version="v3"):
-        for attempt in range(self.max_attempts):
+    def _get(self, path, params, *, version="v3", quick=False):
+        attempts = 1 if quick else self.max_attempts
+        for attempt in range(attempts):
             try:
-                return self._request_once(path, params, version=version)
+                return self._request_once(path, params, version=version, quick=quick)
             except MapDataError as error:
-                if not error.retryable or attempt + 1 == self.max_attempts or self.request_count >= self._max_requests:
+                if not error.retryable or attempt + 1 == attempts or self.request_count >= self._max_requests:
                     raise
                 if self._transport is None:
                     time.sleep(0.5)
 
-    def _request_once(self, path, params, *, version):
+    def _request_once(self, path, params, *, version, quick=False):
         if self.request_count >= self._max_requests:
             raise MapDataError("本次采集请求预算已用完；请缩小范围或分批查询", code="request_budget")
         token = None
@@ -68,7 +69,8 @@ class AmapCatalogClient:
         self.request_count += 1
         self._last_request = time.monotonic()
         try:
-            with httpx.Client(timeout=httpx.Timeout(10, connect=5), transport=self._transport) as client:
+            timeout = httpx.Timeout(3, connect=2) if quick else httpx.Timeout(10, connect=5)
+            with httpx.Client(timeout=timeout, transport=self._transport) as client:
                 response = client.get("https://restapi.amap.com/" + version + "/" + path,
                                       params={**params, "key": self._key, "output": "JSON"})
                 response.raise_for_status()
@@ -210,7 +212,7 @@ class AmapCatalogClient:
     def walking_route(self, origin: Poi, destination: Poi):
         return self.route(origin, destination, mode="walking")
 
-    def route(self, origin: Poi, destination: Poi, *, mode="walking", service_date=None, departure_time=None):
+    def route(self, origin: Poi, destination: Poi, *, mode="walking", service_date=None, departure_time=None, quick=False):
         if mode not in {"walking", "driving", "transit"}:
             raise MapDataError("支持步行、驾车、公交地铁；铁路时刻表需另接铁路官方服务")
         if any(p.coordinate_system != "GCJ-02" or p.longitude is None or p.latitude is None for p in (origin, destination)):
@@ -237,7 +239,9 @@ class AmapCatalogClient:
                 params["time"] = departure_time
         elif departure_time is not None:
             raise MapDataError("当前步行/驾车接口只提供查询时的路网估算，不支持指定未来实时路况")
-        data = self._get("direction/transit/integrated" if mode == "transit" else "direction/" + mode, params)
+        if mode == "driving":
+            params["extensions"] = "all"
+        data = self._get("direction/transit/integrated" if mode == "transit" else "direction/" + mode, params, quick=quick)
         try:
             paths = data["route"]["transits" if mode == "transit" else "paths"]
             if not isinstance(paths, list):
@@ -245,6 +249,13 @@ class AmapCatalogClient:
             if not paths:
                 raise MapDataError("供应商未返回该条件下的路线，未证明其他方式或时间不可达", code="no_route")
             path = paths[0]
+            taxi = data["route"].get("taxi_cost") if mode == "driving" else None
+            try:
+                taxi = float(taxi) if taxi is not None else None
+                if taxi is not None and (not isfinite(taxi) or taxi <= 0):
+                    taxi = None
+            except (TypeError, ValueError):
+                taxi = None
             if path.get("duration") in (None, "", []):
                 raise MapDataError("缺少交通耗时，无法验证该路段时序；不表示已确认不可达", code="route_duration_missing")
             seconds = float(path["duration"])
@@ -264,7 +275,7 @@ class AmapCatalogClient:
                     cost = float(path["cost"])
             return Route(from_poi_id=origin.id, to_poi_id=destination.id, mode=mode,
                          duration_minutes=duration, walking_minutes=walking, distance_meters=distance,
-                         cost_cny=cost, quality="estimated", valid_from=today, valid_until=today,
+                         cost_cny=cost, taxi_cost_per_vehicle_cny=taxi, quality="estimated", valid_from=today, valid_until=today,
                          provider="amap", observed_at=datetime.now(ZoneInfo("Asia/Shanghai")), service_date=travel_day,
                          departure_time=departure_time,
                          alternatives=[self._route_option(p, mode, index) for index, p in enumerate(paths[:5])],

@@ -27,7 +27,8 @@ export async function getAuthMode(): Promise<'development' | 'wechat'> {
 }
 
 export function isProfileComplete(user: User | null | undefined) {
-  return Boolean(user?.nickname?.trim() && user.nickname !== '微信用户' && user.avatar_url && user.gender)
+  return Boolean(user?.nickname?.trim() && user.nickname !== '微信用户' && user.gender
+    && (user.avatar_url || uni.getStorageSync(MODE_KEY) === 'development'))
 }
 
 function getDeviceId() {

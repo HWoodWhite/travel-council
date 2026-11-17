@@ -76,12 +76,19 @@
       "id": "gz-chen-clan",
       "name": "陈家祠",
       "city": "广州",
-      "address": "广州市中山七路",
+      "district": "荔湾区",
+      "address": "广州市荔湾区中山七路恩龙里34号",
+      "aliases": ["陈家祠堂", "陈氏书院", "广东民间工艺博物馆", "广州市陈家祠旅游景区"],
       "sources": [
         {
           "url": "https://www.gzcjc.com.cn/",
           "checked_on": "2026-11-12",
           "note": "官方首页核实名称、街道及09:00–17:30；没有从当前页面确认完整周历和现行票价。"
+        },
+        {
+          "url": "https://wglj.gz.gov.cn/attachment/7/7277/7277174/8913798.pdf",
+          "checked_on": "2026-11-17",
+          "note": "广州文物考古调查档案核对场馆别名与恩龙里34号地址。"
         }
       ],
       "category": "museum",
