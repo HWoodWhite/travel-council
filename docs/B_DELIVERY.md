@@ -2,11 +2,11 @@
 
 | 项目 | 内容 |
 |---|---|
-| 交付日期 | 2026-11-16（第五批：按 C 联调反馈修 2 处） |
-| 集成基线 | `feat/b-ai-planning`，基于 `feat/a-data-storage` @ `bee981e`；A/C/D 已分别更新到 `309a376` / `26bb10b` / `00bd0bf`，仍未合并（集成顺序由负责人安排） |
-| 本轮修复 | ① 多城市按城市配额分配规划输入名额，避免第一个城市占满 10 个、后面城市无景点；② repair 复用 generate 的供数归一化票价，过期/未知票价不再被原始目录读回并计入费用 |
+| 交付日期 | 2026-11-17（第六批：在 `integration/abcd` 上按 C 单人真机反馈修 4 处） |
+| 集成基线 | `integration/abcd` @ `c6a18b4`（已含 A/B/C/D 最新） |
+| 本轮修复 | ① 未知费用描述统一为「费用待核实，未计入当前合计」；② 协商解读接真实 DeepSeek、去掉开发说明；③ 高德在线补坐标触发（must 地点缺坐标不传 selected_poi_id）；④ 餐馆供数查询（每城市 meal 查询、参考人均标来源、查不到标「餐厅待选」） |
 | 新增依赖 | 无 |
-| 验证状态 | 后端 141 passed；离线与真实在线 smoke 均 `ok: true`；前端类型检查通过 |
+| 验证状态 | 后端 247 passed；离线与真实在线 smoke 均 `ok: true`；真实 DeepSeek 解读已验证 |
 
 ## 1. 改动文件
 
@@ -77,6 +77,13 @@ app.include_router(b_review_router)
 - **legs 二次供数**：第一次 `revision=1` 只带 places，第二次 `revision=2` 带相同 places 与相邻有向路段（≤30 条 `transit`），A 按 `request_hash` 分别存证据包。
 - `poi_id` 只取 A 目录 ID，`_finalize()` 拒绝非目录 ID，并把标题与**城市**规范化为目录真名/城市（模型把广州景点写成佛山会被强制改回目录城市，修 C 反馈 4）；`repair()` 复用 generate 的供数路径（`_build_request` + `_prepare`）取归一化票价/城市，过期/未知票价不会被原始目录读回（修 C 反馈 2）。费用统一人均 CNY；B 不写库、不改 Trip 状态、不发布版本。
 
+**第六批（2026-11-17，integration/abcd）**：
+
+- **费用描述统一（C 反馈）**：未知门票与路段费用统一为 `待核实｜费用待核实，未计入当前合计：…`，A 的 `cost_cny` 问题文案不再以「不能按 0 计入预算」出现，避免与「未计入合计」并列让用户误以为免费。
+- **协商解读接 DeepSeek（C 反馈）**：`interpret()` 自由文本分支优先调用真实模型分析结论（`chat_text`，纯文本、不复述开发说明），无 Key 或失败回退简洁模板；`review_agent.interpret_consensus` 移除「A/B/C 追加结构化」等开发说明。
+- **高德在线补坐标（C 反馈，A/B 配合）**：must 地点（用户指定）在 `allow_online` 且缺坐标时不再传 `selected_poi_id`，交给 A 在线 resolve 补坐标；补足地点仍传目录 ID（坐标补全属 A 的 resolve 职责）。
+- **餐馆供数（C 反馈）**：`_build_request` 每城市加一个 `categories=["meal"]` 查询；`_questions` 跳过餐馆歧义；餐馆候选进入 `_spec` 与 `allowed`；`_finalize` 对餐馆节点用 `ticket_cny` 作「参考人均」并标注非确定账单，查不到时模型标「餐厅待选/用餐自由安排」。meal 的 `no_reliable_match` 不阻塞生成。
+
 ## 7. 异常与边界
 
 | 情况 | B 的行为 | C 的结果 |
@@ -111,15 +118,11 @@ B 不重试模型调用、不自行记录状态；最多两次内部修复由 C 
 
 | 检查 | 结果 |
 |---|---|
-| `pytest backend/tests -q` | **141 passed, 1 warning**（原 109 + B 25 + 端点 7） |
-| `pytest backend/tests/test_b_provider.py -q` | 25 passed（含多城市、费用待核实、确认闭环、硬阻塞、服务错误、三态切换；新增多城市配额、repair 过期票价不复活） |
-| `pytest backend/tests/test_b_review_api.py -q` | 7 passed |
-| 三态装配 | `mock→mock-template`、`b→b-deepseek`、空→`None` |
-| 离线 smoke | `ok: true`，Validator 0 error；warnings 含 `待核实｜费用待核实：…未计入总额，已核实票价合计 X CNY` |
-| 在线 smoke | `ok: true`，真实 DeepSeek 返回完整 Plan，Validator 0 error；`estimated_cost_per_member` 与节点费用之和、估算明细一致 |
-| 前端 `npm run type-check` | 通过 |
-| Key 安全 | 仅 `backend/.env`；tracked 文件 `git grep` 无命中 |
-| `check_a.py` / `check_planning_data.py`（上一批） | `ok: true` / 4 项通过 |
+| `pytest backend/tests -q` | **247 passed, 1 warning**（integration/abcd 基线） |
+| 离线 smoke | `ok: true`，Validator 0 error；warnings 含 `待核实｜费用待核实，未计入当前合计：…` |
+| 在线 smoke | `ok: true`，真实 DeepSeek 返回完整 Plan，Validator 0 error |
+| 协商解读 | deepseek 返回真实模型分析（纯文本、无开发说明）；deterministic 回退简洁模板 |
+| Key 安全 | 仅 `backend/.env`；tracked 文件无命中 |
 
 ## 11. 已知限制与未解决问题
 

@@ -76,6 +76,9 @@ SYSTEM_PROMPT = (
     "每个节点的 city 必须与该节点 poi_id 在目录中的城市一致；无 poi_id 的节点城市只能是行程城市之一。"
     "给定地点中 id=null 的条目是用户指定但未核实的地点，必须按原名称和给定城市保留，"
     "poi_id=null，不得伪造地点ID、地址、票价、营业时间或声称该安排可实际执行。"
+    "用餐节点（type=meal）应优先使用给定地点中 category=meal 的餐馆（用其 id 与名称），"
+    "其 ticket_cny 仅作参考人均消费、不代表确定账单；没有可用餐馆时 title 用「餐厅待选」或「用餐自由安排」，"
+    "poi_id=null 且 estimated_cost=0。"
 )
 
 
@@ -353,6 +356,8 @@ class BPlanningProvider:
         decision_ids = self._decision_ids(context)
         must = list(dict.fromkeys(x for p in context.preferences for x in p.must_visit))
         assigned = self._assigned_cities(context)
+        allow_online = (os.getenv("B_PLANNER_ALLOW_ONLINE", "").strip() == "1"
+                        and bool(os.getenv("AMAP_WEB_SERVICE_KEY", "").strip()))
         places: list[PlaceQuery] = []
         used_ids: set[str] = set()
 
@@ -362,6 +367,13 @@ class BPlanningProvider:
             if categories is not None:
                 kwargs["categories"] = categories
             places.append(PlaceQuery(**kwargs))
+
+        def selected_for(poi):
+            # Online: a place without coordinates is re-resolved by A so it can
+            # be matched to Amap and enriched; offline keeps the stable ID.
+            if allow_online and getattr(poi, "longitude", None) is None:
+                return None
+            return poi.id
 
         # 1) Must-visit places: explicit selection, or leave ambiguous for A.
         for city in cities:
@@ -386,21 +398,23 @@ class BPlanningProvider:
                 if picked is not None:
                     used_ids.add(picked.id)
                     add(city, picked.name, categories=[picked.category],
-                        selected_poi_id=picked.id)
+                        selected_poi_id=selected_for(picked))
                     continue
                 exact = [p for p in candidates if p.name == term or p.id == term]
                 if len(exact) == 1:
                     used_ids.add(exact[0].id)
                     add(city, exact[0].name, categories=[exact[0].category],
-                        selected_poi_id=exact[0].id)
+                        selected_poi_id=selected_for(exact[0]))
                 else:
                     # Ambiguous: keep the raw term and no selection so A returns
                     # candidates and B asks the organizer to choose explicitly.
                     add(city, term)
 
         # 2) Give every city at least `quota` places so a later city is not
-        #    crowded out by the first one (C feedback #1).
-        quota = max(1, 10 // len(cities))
+        #    crowded out by the first one (C feedback #1). Leave slots for the
+        #    per-city meal lookup added below.
+        meal_slots = len(cities)
+        quota = max(1, (10 - meal_slots) // len(cities))
         counts = {city: 0 for city in cities}
         for place in places:
             counts[place.city] = counts.get(place.city, 0) + 1
@@ -410,11 +424,18 @@ class BPlanningProvider:
                     break
                 if counts[city] >= quota:
                     break
-                if poi.id in excluded or poi.id in used_ids:
+                if poi.id in excluded or poi.id in used_ids or poi.category == "meal":
                     continue
                 used_ids.add(poi.id)
                 add(city, poi.name, categories=[poi.category], selected_poi_id=poi.id)
                 counts[city] += 1
+
+        # 3) One meal lookup per city so lunch/dinner can cite concrete places
+        #    (C feedback). Offline/no result becomes "餐厅待选/自由安排".
+        for city in cities:
+            if len(places) >= 10:
+                break
+            add(city, "餐厅", categories=["meal"])
 
         if not places:
             raise PlannerError("目录中找不到这些城市的可用地点")
@@ -423,8 +444,7 @@ class BPlanningProvider:
             places=places[:10],
             # Explicit opt-in; the local launcher clears map credentials and
             # therefore always remains offline. Existing A quotas/cache apply.
-            allow_online=(os.getenv("B_PLANNER_ALLOW_ONLINE", "").strip() == "1"
-                          and bool(os.getenv("AMAP_WEB_SERVICE_KEY", "").strip())),
+            allow_online=allow_online,
             max_requests=12,
         )
 
@@ -455,6 +475,12 @@ class BPlanningProvider:
                     blocking=False, message="必去地点未匹配可靠目录记录，将按原要求保留为待核实安排")
                     if i.code == "no_reliable_match" and i.place_key in pending_keys else i
                     for i in bundle.issues]
+            # Meal lookups are reference candidates: "no match" is a normal
+            # outcome (餐厅待选/自由安排), never a hard blocker or a warning.
+            meal_keys = {p.key for p in request.places if "meal" in p.categories}
+            if meal_keys and any(i.place_key in meal_keys for i in bundle.issues):
+                bundle = copy.deepcopy(bundle)
+                bundle.issues = [i for i in bundle.issues if i.place_key not in meal_keys]
             return bundle
         except PlannerError:
             raise
@@ -487,6 +513,8 @@ class BPlanningProvider:
         for place in bundle.places:
             if place.status != "ambiguous":
                 continue
+            if place.candidates and any(c.category == "meal" for c in place.candidates):
+                continue  # 餐馆是参考候选，不要求发起人精确选择
             options = []
             for poi in list(place.candidates or [])[:6]:
                 label = poi.name
@@ -570,8 +598,13 @@ class BPlanningProvider:
         for issue in ordered:
             if issue.code in HARD_BLOCK_CODES or issue.code in SERVICE_ERROR_CODES:
                 continue
+            # Unify cost wording (C feedback): an unknown price is never "0".
+            if getattr(issue, "field", None) == "cost_cny":
+                message = "该路段费用待核实，未计入当前合计"
+            else:
+                message = issue.message
             prefix = UNVERIFIED_PREFIX if issue.code in DRAFT_CODES else "供数提示｜"
-            text = f"{prefix}{issue.message}"
+            text = f"{prefix}{message}"
             if text not in seen:
                 seen.add(text)
                 result.append(text)
@@ -586,6 +619,16 @@ class BPlanningProvider:
             "ticket_cny": getattr(poi, "ticket_cny", None),
             "suggested_minutes": getattr(poi, "suggested_minutes", None),
         } for poi in pois] + self._unverified_entries(context, bundle)
+        meal_seen = set()
+        for place in bundle.places:
+            for poi in list(place.candidates or []):
+                if poi.category == "meal" and poi.id not in meal_seen:
+                    meal_seen.add(poi.id)
+                    entries.append({
+                        "id": poi.id, "name": poi.name, "city": poi.city,
+                        "category": "meal", "ticket_cny": getattr(poi, "ticket_cny", None),
+                        "suggested_minutes": None,
+                    })
         return {
             "trip": self._trip_brief(context),
             "target_version": context.target_version,
@@ -629,6 +672,7 @@ class BPlanningProvider:
 
         verified_total = 0.0
         estimated_items: list[tuple[str, float]] = []
+        reference_items: list[tuple[str, float]] = []
         unknown_poi = 0
         pending = {(p["name"], p["city"]) for p in unverified_entries}
         pending_warnings = []
@@ -662,9 +706,21 @@ class BPlanningProvider:
                 # C's Validator matches must_visit against the exact node title
                 # or the POI ID. Use the catalog name/city instead of a
                 # paraphrase, so the model cannot relabel a place's city.
-                node["title"] = allowed[poi_id]["name"]
-                node["city"] = allowed[poi_id]["city"]
-                ticket = allowed[poi_id].get("ticket_cny")
+                meta = allowed[poi_id]
+                node["title"] = meta["name"]
+                node["city"] = meta["city"]
+                if meta.get("category") == "meal":
+                    ref = meta.get("ticket_cny")
+                    if ref is None:
+                        node["estimated_cost"] = 0.0
+                        node["cost_status"] = "unknown"
+                        unknown_poi += 1
+                    else:
+                        node["estimated_cost"] = float(ref)
+                        node["cost_status"] = "estimated"
+                        reference_items.append((node["title"], float(ref)))
+                    continue
+                ticket = meta.get("ticket_cny")
                 if ticket is None:
                     node["estimated_cost"] = 0.0
                     node["cost_status"] = "unknown"
@@ -679,16 +735,20 @@ class BPlanningProvider:
         data["estimated_cost_per_member"] = total
 
         warnings = [w for w in (list(data.get("warnings") or []) + list(extra_warnings))
-                    if not (w.startswith("供数提示｜费用含 AI 估算") or "费用待核实" in w)]
+                    if not (w.startswith("供数提示｜费用含 AI 估算")
+                            or w.startswith(f"{UNVERIFIED_PREFIX}费用待核实"))]
         if estimated_items:
             detail = "、".join(f"{name} {cost:.2f} 元" for name, cost in estimated_items[:5])
             if len(estimated_items) > 5:
                 detail += f" 等共 {len(estimated_items)} 项"
             warnings.append(f"供数提示｜费用含 AI 估算：{detail}，非目录核实价格")
+        if reference_items:
+            detail = "、".join(f"{name} 约 {cost:.0f} 元/人" for name, cost in reference_items[:5])
+            warnings.append(f"供数提示｜用餐参考人均：{detail}（参考数据，非确定账单）")
         if unknown_poi:
             warnings.append(
-                f"{UNVERIFIED_PREFIX}费用待核实：{unknown_poi} 个节点门票价格未知、未计入总额，"
-                f"已核实票价合计 {round(verified_total, 2)} CNY；不能据此判断整趟行程未超预算")
+                f"{UNVERIFIED_PREFIX}费用待核实，未计入当前合计：{unknown_poi} 个节点门票价格未知；"
+                f"不能据此判断整趟行程未超预算")
         data["warnings"] = list(dict.fromkeys(pending_warnings + warnings))
         try:
             return Plan.model_validate(data)
@@ -749,8 +809,15 @@ class BPlanningProvider:
         spec = self._spec(context, bundle, pois)
         raw = self.planner.plan(spec)
         allowed = {poi.id: {"name": poi.name, "city": poi.city,
-                            "ticket_cny": getattr(poi, "ticket_cny", None)}
+                            "ticket_cny": getattr(poi, "ticket_cny", None),
+                            "category": poi.category}
                    for poi in pois}
+        for place in bundle.places:
+            for poi in list(place.candidates or []):
+                if poi.category == "meal" and poi.id not in allowed:
+                    allowed[poi.id] = {"name": poi.name, "city": poi.city,
+                                       "ticket_cny": getattr(poi, "ticket_cny", None),
+                                       "category": "meal"}
         return self._finalize(context, raw, allowed, self._warnings(bundle), pending)
 
     def repair(self, context: PlanningInput, plan: Plan, issues):
@@ -770,6 +837,14 @@ class BPlanningProvider:
                      "suggested_minutes": None}
                     for place in bundle.places if place.selected is not None
                     for p in [place.selected]]
+            meal_seen = {p["id"] for p in pois}
+            for place in bundle.places:
+                for p in list(place.candidates or []):
+                    if p.category == "meal" and p.id not in meal_seen:
+                        meal_seen.add(p.id)
+                        pois.append({"id": p.id, "name": p.name, "city": p.city,
+                                     "category": "meal", "ticket_cny": getattr(p, "ticket_cny", None),
+                                     "suggested_minutes": None})
         except PlannerError:
             pois = []
         if not pois:
@@ -792,7 +867,8 @@ class BPlanningProvider:
             "previous_plan": plan.model_dump(mode="json"),
         }
         raw = self.planner.repair(spec, plan.model_dump(mode="json"), problem)
-        allowed = {p["id"]: {"name": p["name"], "city": p["city"], "ticket_cny": p["ticket_cny"]}
+        allowed = {p["id"]: {"name": p["name"], "city": p["city"], "ticket_cny": p["ticket_cny"],
+                             "category": p.get("category", "attraction")}
                    for p in pois}
         return self._finalize(context, raw, allowed, list(plan.warnings), pending)
 
@@ -817,10 +893,35 @@ class BPlanningProvider:
             if len(text) > 4000:
                 raise PlannerError("协商解读超过 4000 字符，请缩短讨论结论")
             return text
+        # Free-text branch: prefer the real model's analysis, fall back to a
+        # plain, developer-jargon-free summary if the model is unavailable.
+        if isinstance(self.planner, DeepSeekPlanner):
+            try:
+                text = self._interpret_with_model(question, content)
+                if len(text) > 4000:
+                    raise PlannerError("协商解读超过 4000 字符，请缩短讨论结论")
+                return text
+            except PlannerError:
+                pass
         text = self.review.interpret_consensus(question, content)
         if not isinstance(text, str) or not text.strip() or len(text) > 4000:
             raise PlannerError("协商解读结果为空或超过 4000 字符")
         return text.strip()
+
+    def _interpret_with_model(self, question, content: str) -> str:
+        data = question.model_dump() if hasattr(question, "model_dump") else dict(question or {})
+        system = (
+            "你是旅行规划协商助手。把发起人提交的群聊结论用简洁、可确认的中文复述，"
+            "并说明它对行程安排的影响。用纯文本输出，不要 Markdown。"
+            "不添加任何新要求，不修改或放宽成员的预算、必去/避开地点、可参与时间等硬约束，"
+            "不泄露成员个人隐私。"
+        )
+        user = (
+            f"待决策事项：{data.get('question', '')}\n"
+            f"可选方向：{'、'.join(data.get('options') or [])}\n"
+            f"发起人提交的群聊结论：{content}"
+        )
+        return self.planner.client.chat_text(system, user)
 
 
 def build_provider(backend: str | None = None, *, bind_run: bool = True, client=None,

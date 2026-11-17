@@ -67,3 +67,37 @@ class DeepSeekClient:
         if not isinstance(parsed, dict):
             raise PlannerError("模型返回格式错误，顶层应为对象")
         return parsed
+
+    def chat_text(self, system: str, user: str) -> str:
+        """Free-text completion (no JSON envelope), used for interpretation."""
+        if not self.api_key:
+            raise PlannerError("未配置 DEEPSEEK_API_KEY，无法调用真实模型")
+        payload = {
+            "model": self.model,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+            "temperature": 0.3,
+            "max_tokens": 2000,
+            "stream": False,
+        }
+        headers = {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}
+        try:
+            response = httpx.post(
+                f"{self.base_url}/chat/completions",
+                headers=headers,
+                json=payload,
+                timeout=httpx.Timeout(self.timeout, connect=5.0),
+            )
+        except httpx.HTTPError as error:
+            raise PlannerError(f"模型服务连接失败：{type(error).__name__}") from error
+        if response.status_code != 200:
+            raise PlannerError(f"模型服务返回 HTTP {response.status_code}")
+        try:
+            content = response.json()["choices"][0]["message"]["content"]
+        except (ValueError, KeyError, IndexError, TypeError) as error:
+            raise PlannerError("模型返回格式错误，无法解析为文本") from error
+        if not isinstance(content, str) or not content.strip():
+            raise PlannerError("模型返回空解读")
+        return content.strip()
