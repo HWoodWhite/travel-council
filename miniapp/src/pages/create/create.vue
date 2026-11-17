@@ -176,7 +176,7 @@ function toggleCity(city: string) {
 }
 
 function addCustomCities() {
-  const cities = customCity.value.trim().split(/\s+/).filter(Boolean)
+  const cities = [...new Set(customCity.value.trim().split(/\s+/).filter(Boolean))]
   if (!cities.length) return
   const newCities = cities.filter((city) => !selectedCities.value.includes(city))
   const availableCount = 5 - selectedCities.value.length
