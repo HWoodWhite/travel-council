@@ -59,6 +59,7 @@ class ConstraintEffect(Command):
     # Only the trusted planner creates effects. HTTP clients select an option;
     # they cannot submit arbitrary preference changes or alter budget/time.
     replace_must_visit: dict[str, str] = Field(default_factory=dict)
+    assign_must_visit_city: dict[str, str] = Field(default_factory=dict)
     waive_must_visit: list[str] = Field(default_factory=list)
     waive_avoid: list[str] = Field(default_factory=list)
 
@@ -66,13 +67,15 @@ class ConstraintEffect(Command):
 class DecisionQuestion(Command):
     # B supplies only a shareable question; never individual raw preferences.
     question: str = Field(min_length=1, max_length=1000)
-    options: list[str] = Field(min_length=2, max_length=6)
+    options: list[str] = Field(min_length=1, max_length=6)
     kind: Literal["general", "place_selection", "hard_conflict", "revision"] = "general"
     target_version: int = Field(default=1, ge=1, le=3)
     option_effects: list[ConstraintEffect] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def effects_match_options(self):
+        if len(self.options) < 2 and self.kind != "place_selection":
+            raise ValueError("除具体地点确认外，待决策至少需要两个选项")
         if self.option_effects and len(self.option_effects) != len(self.options):
             raise ValueError("结构化取舍必须与显示选项逐一对应")
         return self

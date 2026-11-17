@@ -5,6 +5,10 @@
 			"style": {"navigationStyle": "custom"}
 		},
 		{
+			"path": "pages/login/login",
+			"style": {"navigationStyle": "custom"}
+		},
+		{
 			"path": "pages/create/create",
 			"style": {"navigationBarTitleText": "创建旅行", "navigationBarBackgroundColor": "#eef8e9"}
 		},

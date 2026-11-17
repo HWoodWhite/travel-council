@@ -145,6 +145,12 @@ class SQLiteRepository:
             ).fetchone()
             return self._user_from_row(row) if row else None
 
+    def list_development_accounts(self):
+        with self.lock:
+            return [dict(row) for row in self.connection.execute(
+                "SELECT id, nickname, openid FROM users WHERE openid LIKE 'dev:%' ORDER BY updated_at DESC, id"
+            ).fetchall()]
+
     def create_user(self, user_id: str, openid: str) -> User:
         now = _now()
         with self.write_transaction():
@@ -177,6 +183,11 @@ class SQLiteRepository:
                 "INSERT OR REPLACE INTO sessions (token, user_id, expires_at) VALUES (?, ?, ?)",
                 (token_digest, user_id, expires_at.isoformat()),
             )
+
+    def delete_session(self, token: str) -> None:
+        token_digest = hashlib.sha256(token.encode("utf-8")).hexdigest()
+        with self.write_transaction():
+            self.connection.execute("DELETE FROM sessions WHERE token = ?", (token_digest,))
 
     def get_user_by_session(self, token: str) -> Optional[User]:
         token_digest = hashlib.sha256(token.encode("utf-8")).hexdigest()

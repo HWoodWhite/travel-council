@@ -28,7 +28,7 @@
         <view class="recommend">{{ isViewingCurrent ? '当前行程' : '历史行程' }} · V{{ activePlan.version }}<text v-if="manualRevision"> · 人工修订 {{ manualRevision }}</text></view>
         <text class="plan-name">{{ activePlan.name }}</text>
         <text class="plan-summary">{{ activePlan.summary }}</text>
-        <view class="metrics"><view><text>{{ activePlan.score }}</text><text>综合评分</text></view><view><text>¥{{ activePlan.estimated_cost_per_member }}</text><text>人均估算</text></view><view><text>{{ paceText }}</text><text>旅行节奏</text></view></view>
+        <view class="metrics"><view><text>{{ activePlan.score }}</text><text>综合评分</text></view><view><text>¥{{ activePlan.estimated_cost_per_member }}</text><text>{{ activePlan.cost_status === 'unverified' ? '已计入费用（含估算），预算仍待核实' : '人均估算' }}</text></view><view><text>{{ paceText }}</text><text>旅行节奏</text></view></view>
       </view>
 
       <scroll-view class="day-tabs" scroll-x>
@@ -39,7 +39,7 @@
       <view v-if="currentDay" class="timeline">
         <view v-for="node in currentDay.nodes" :key="node.id" class="node">
           <view :class="['dot',node.type==='intercity_transport'?'transport':'']">{{ node.type === 'intercity_transport' ? '↗' : '•' }}</view>
-          <view class="node-card"><text class="time">{{ node.start_time }}–{{ node.end_time }}</text><text class="node-title">{{ node.title }}</text><text class="node-copy">{{ node.description }} · 约 ¥{{ node.estimated_cost }}</text><text v-if="node.inspirations.length" class="inspiration">♥ 小红书相关灵感</text><button v-if="feedbackContextAllowed" class="node-feedback" :disabled="formLocked" @click="commentOnNode(node.id)">反馈此安排</button></view>
+          <view class="node-card"><text class="time">{{ node.start_time }}–{{ node.end_time }}</text><text class="node-title">{{ node.title }}{{ isUnverifiedLocation(node) ? ' · 地点待核实' : '' }}</text><text class="node-copy">{{ node.description }} · {{ nodeCostText(node) }}</text><text v-if="node.inspirations.length" class="inspiration">♥ 小红书相关灵感</text><button v-if="feedbackContextAllowed" class="node-feedback" :disabled="formLocked" @click="commentOnNode(node.id)">反馈此安排</button></view>
         </view>
       </view>
       <view v-if="activePlan.warnings.length" class="warnings">
@@ -153,6 +153,7 @@ import { useRevisionRun } from '../../composables/useRevisionRun'
 import { usePlanConfirmation } from '../../composables/usePlanConfirmation'
 import { validateVersionOverview, getSelectedVersionEntry, getConfirmationSummary } from '../../services/plan-history'
 import type { Plan } from '../../types/plan'
+import { isUnverifiedLocation, nodeCostText } from '../../services/plan-cost'
 import type { Trip } from '../../types/trip'
 import type { FeedbackDecision } from '../../types/feedback'
 import type { ConfirmationPreview, RunRequest, VersionOverview } from '../../types/business'

@@ -8,12 +8,14 @@ export interface InspirationLink {
 export interface TimelineNode {
   id: string
   poi_id: string | null
+  location_status?: 'catalog' | 'unverified' | 'not_applicable'
   type: 'poi' | 'intercity_transport' | 'meal' | 'rest'
   city: string
   title: string
   start_time: string
   end_time: string
   estimated_cost: number
+  cost_status?: 'unknown' | 'verified' | 'estimated' | 'not_assessed'
   description: string
   inspirations: InspirationLink[]
 }
@@ -32,6 +34,8 @@ export interface Plan {
   name: string
   score: number
   estimated_cost_per_member: number
+  cost_status?: 'unverified' | 'not_assessed'
+  budget_status?: 'undetermined' | 'not_assessed'
   pace: 'relaxed' | 'balanced' | 'packed'
   summary: string
   warnings: string[]

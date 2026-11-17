@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import os
 import ctypes
 from pathlib import Path
@@ -183,12 +184,60 @@ def existing_backend() -> bool:
     return True
 
 
-def backend_environment() -> dict[str, str]:
+def backend_environment(settings: dict | None = None) -> dict[str, str]:
+    online = (settings or {}).get('online_places') is True
+    map_key = os.environ.get('AMAP_WEB_SERVICE_KEY', '').strip() if online else ''
+    if online and not map_key:
+        from dotenv import dotenv_values
+        map_key = str(dotenv_values(ROOT / 'backend/.env').get('AMAP_WEB_SERVICE_KEY') or '').strip()
     return dict(os.environ, PYTHONUTF8='1', PYTHONIOENCODING='utf-8',
                 PYTHONDONTWRITEBYTECODE='1', PYTHONPATH=str(ROOT / 'backend'),
                 TRAVEL_COUNCIL_DB_PATH=str(DATABASE), AUTH_DEV_MODE='1',
                 PLANNING_PROVIDER='b', B_PLANNER_BACKEND='deterministic',
-                DEEPSEEK_API_KEY='', AMAP_WEB_SERVICE_KEY='', WECHAT_APP_SECRET='')
+                DEEPSEEK_API_KEY='', AMAP_WEB_SERVICE_KEY=map_key, WECHAT_APP_SECRET='',
+                B_PLANNER_ALLOW_ONLINE='1' if online and map_key else '0')
+
+
+def backend_fingerprint(env: dict[str, str]) -> str:
+    digest = hashlib.sha256()
+    files = sorted((ROOT / 'backend/app').rglob('*.py'))
+    files += [ROOT / 'backend/requirements.txt', ROOT / 'backend/.env', ROOT / 'scripts/start_test_environment.py']
+    for path in files:
+        if path.is_file():
+            digest.update(str(path.relative_to(ROOT)).encode('utf-8'))
+            digest.update(path.read_bytes())
+    keys = {'AUTH_DEV_MODE', 'PLANNING_PROVIDER', 'B_PLANNER_BACKEND', 'B_PLANNER_ALLOW_ONLINE'}
+    keys.update(key for key in env if key.startswith('AMAP_'))
+    for key in sorted(keys):
+        digest.update(key.encode('ascii'))
+        digest.update(env.get(key, '').encode('utf-8'))
+    return digest.hexdigest()
+
+
+def stop_managed_backend(state: dict) -> None:
+    pids = listener_pids()
+    if not pids or any(not is_managed_listener(pid, state) for pid in pids):
+        raise LaunchError('后端归属已变化，未关闭任何进程；请重新运行入口检查。')
+    result = subprocess.run(['taskkill.exe', '/PID', str(int(state['pid'])), '/T', '/F'],
+                            capture_output=True, creationflags=HIDDEN, timeout=15)
+    if result.returncode:
+        raise LaunchError('未能重启本项目旧后端，请检查权限后重新运行入口。')
+    for _ in range(100):
+        if not listener_pids():
+            return
+        time.sleep(.1)
+    raise LaunchError('旧后端端口尚未释放，请稍后重新运行入口。')
+
+
+def refresh_backend_if_needed(env: dict[str, str]) -> bool:
+    if not existing_backend():
+        return False
+    state = read_json(STATE)
+    if state.get('fingerprint') == backend_fingerprint(env):
+        return True
+    print('后端代码或配置已更新，重启本项目后端；已有测试数据会保留。', flush=True)
+    stop_managed_backend(state)
+    return False
 
 
 def run_logged(arguments: list[str], log_path: Path, cwd: Path,
@@ -227,7 +276,8 @@ def start_backend(python: Path, env: dict[str, str]) -> None:
     if not identity:
         raise LaunchError(f'后端未启动成功，请查看 {LOCAL / "backend.log"}。')
     state = {'root': str(ROOT), 'database': str(DATABASE), 'pid': process.pid,
-             'created': identity['Created'], 'url': URL, 'provider': 'b-deterministic'}
+             'created': identity['Created'], 'url': URL, 'provider': 'b-deterministic',
+             'fingerprint': backend_fingerprint(env)}
     write_json(STATE, state)
     for _ in range(100):
         if process.poll() is not None:
@@ -273,8 +323,12 @@ def launch() -> None:
     with StartupLock(LOCAL / 'startup.lock'):
         print('智游plan：一键启动本地测试环境', flush=True)
         print('1/4 检查工具与服务端口……', flush=True)
-        python, npm, cli = preflight(read_json(LOCAL / 'settings.json'))
-        reuse = existing_backend()
+        settings = read_json(LOCAL / 'settings.json')
+        python, npm, cli = preflight(settings)
+        backend_env = backend_environment(settings)
+        if settings.get('online_places') is True and backend_env['B_PLANNER_ALLOW_ONLINE'] != '1':
+            print('未配置地图服务 Key，本次使用离线草稿；地点等未知资料会标注待核实。', flush=True)
+        existing_backend()  # Refuse unknown listeners before doing any build work.
         print('2/4 构建当前本地代码（不拉取远端，不切换分支）……', flush=True)
         # Process variables override machine-specific .env addresses in Vite.
         env = dict(os.environ, VITE_API_BASE_URL=URL, NODE_ENV='production',
@@ -283,9 +337,9 @@ def launch() -> None:
         project = ROOT / 'miniapp/dist/build/mp-weixin'
         if not all((project / name).is_file() for name in ('app.json', 'project.config.json')):
             raise LaunchError(f'构建产物不完整，请查看 {LOCAL / "build.log"}。')
+        reuse = refresh_backend_if_needed(backend_env)
         print('3/4 ' + ('复用本项目已运行的测试后端……' if reuse else '启动本项目测试后端……'), flush=True)
         if not reuse:
-            backend_env = backend_environment()
             initialize_database(python, backend_env)
             start_backend(python, backend_env)
         elif not existing_backend():
@@ -295,7 +349,9 @@ def launch() -> None:
         print('\n启动完成。请在新打开的小程序窗口测试。', flush=True)
         print('后端地址：' + URL, flush=True)
         print('测试数据保存在：' + str(DATABASE), flush=True)
-        print('当前为本地离线流程测试；关闭本启动窗口不会停止后端。', flush=True)
+        print(('已启用按需在线地点查询；未知资料仍保留待核实提示。' if backend_env['B_PLANNER_ALLOW_ONLINE'] == '1'
+               else '当前为本地离线流程测试；缺少资料的必去地点会保留为待核实安排。'), flush=True)
+        print('关闭本启动窗口不会停止后端。', flush=True)
         print('下次再次双击本入口即可重建最新版并复用运行中的服务。', flush=True)
 
 

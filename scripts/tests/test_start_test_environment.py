@@ -290,6 +290,83 @@ class StartupLockTests(TemporaryLauncherCase):
         with launcher.StartupLock(path):
             pass
 
+
+class BackendUpdateTests(TemporaryLauncherCase):
+    def test_source_change_is_detected_but_user_database_is_not_a_code_change(self):
+        app = self.root / 'backend/app'
+        app.mkdir(parents=True)
+        source = app / 'main.py'
+        source.write_text('version = 1', encoding='utf-8')
+        before = launcher.backend_fingerprint({})
+        self.database.write_bytes(b'new user trip')
+        self.assertEqual(before, launcher.backend_fingerprint({}))
+        source.write_text('version = 2', encoding='utf-8')
+        self.assertNotEqual(before, launcher.backend_fingerprint({}))
+
+    def test_map_mode_and_key_changes_require_restart_without_saving_plaintext_key(self):
+        offline = launcher.backend_fingerprint({'B_PLANNER_ALLOW_ONLINE': '0'})
+        online = launcher.backend_fingerprint({'B_PLANNER_ALLOW_ONLINE': '1', 'AMAP_WEB_SERVICE_KEY': 'fixture-key'})
+        self.assertNotEqual(offline, online)
+        self.assertNotIn('fixture-key', online)
+
+    def test_map_limits_and_dotenv_changes_invalidate_the_running_configuration(self):
+        self.assertNotEqual(launcher.backend_fingerprint({'AMAP_SEARCH_DAILY_LIMIT': '20'}),
+                            launcher.backend_fingerprint({'AMAP_SEARCH_DAILY_LIMIT': '40'}))
+        dotenv = self.root / 'backend/.env'
+        dotenv.parent.mkdir(parents=True)
+        dotenv.write_text('AMAP_REQUEST_INTERVAL=0.4', encoding='utf-8')
+        before = launcher.backend_fingerprint({})
+        dotenv.write_text('AMAP_REQUEST_INTERVAL=1.0', encoding='utf-8')
+        self.assertNotEqual(before, launcher.backend_fingerprint({}))
+
+    def test_unchanged_managed_backend_is_reused(self):
+        state = {'fingerprint': launcher.backend_fingerprint({})}
+        with mock.patch.object(launcher, 'existing_backend', return_value=True), \
+                mock.patch.object(launcher, 'read_json', return_value=state), \
+                mock.patch.object(launcher, 'stop_managed_backend') as stop:
+            self.assertTrue(launcher.refresh_backend_if_needed({}))
+        stop.assert_not_called()
+
+    def test_legacy_or_changed_managed_backend_is_restarted(self):
+        for state in ({}, {'fingerprint': 'old-code'}):
+            with self.subTest(state=state), redirect_stdout(io.StringIO()), \
+                    mock.patch.object(launcher, 'existing_backend', return_value=True), \
+                    mock.patch.object(launcher, 'read_json', return_value=state), \
+                    mock.patch.object(launcher, 'stop_managed_backend') as stop:
+                self.assertFalse(launcher.refresh_backend_if_needed({}))
+                stop.assert_called_once_with(state)
+
+    def test_unknown_service_is_never_stopped_when_refreshing(self):
+        with mock.patch.object(launcher, 'existing_backend', side_effect=launcher.LaunchError('unknown listener')), \
+                mock.patch.object(launcher, 'stop_managed_backend') as stop:
+            with self.assertRaises(launcher.LaunchError):
+                launcher.refresh_backend_if_needed({})
+        stop.assert_not_called()
+
+    def test_changed_process_ownership_prevents_kill(self):
+        with mock.patch.object(launcher, 'listener_pids', return_value=[999]), \
+                mock.patch.object(launcher, 'is_managed_listener', return_value=False), \
+                mock.patch.object(launcher.subprocess, 'run') as run:
+            with self.assertRaises(launcher.LaunchError):
+                launcher.stop_managed_backend({'pid': 123})
+        run.assert_not_called()
+
+    def test_online_map_is_explicit_and_uses_local_key_without_model_access(self):
+        with mock.patch.dict(os.environ, {'AMAP_WEB_SERVICE_KEY': 'fixture-key', 'DEEPSEEK_API_KEY': 'fixture-model'}):
+            offline = launcher.backend_environment()
+            self.assertEqual(offline['B_PLANNER_ALLOW_ONLINE'], '0')
+            self.assertEqual(offline['AMAP_WEB_SERVICE_KEY'], '')
+            online = launcher.backend_environment({'online_places': True})
+            self.assertEqual(online['B_PLANNER_ALLOW_ONLINE'], '1')
+            self.assertEqual(online['AMAP_WEB_SERVICE_KEY'], 'fixture-key')
+            self.assertEqual(online['DEEPSEEK_API_KEY'], '')
+
+    def test_missing_map_key_keeps_launcher_offline(self):
+        with mock.patch.dict(os.environ, {'AMAP_WEB_SERVICE_KEY': ''}):
+            env = launcher.backend_environment({'online_places': True})
+        self.assertEqual(env['B_PLANNER_ALLOW_ONLINE'], '0')
+
+    @unittest.skipUnless(os.name == 'nt', 'Uses Windows OS locking')
     def test_exception_releases_the_os_lock(self):
         path = self.local / 'startup.lock'
         lock = launcher.StartupLock(path)

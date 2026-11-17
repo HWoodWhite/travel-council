@@ -1,0 +1,33 @@
+{
+  "platform": "WeChat Developer Tools real simulator; official miniprogram-automator fallback",
+  "checks": [
+    {
+      "name": "新身份资料页可直接返回账号选择",
+      "pass": true
+    },
+    {
+      "name": "已有上海账号可被选择，无需原设备缓存",
+      "pass": true
+    },
+    {
+      "name": "实际选择并登录回原上海账号",
+      "pass": true
+    },
+    {
+      "name": "原账号我的页面显示退出登录入口",
+      "pass": true
+    },
+    {
+      "name": "原上海小队已提交需求可进入修改",
+      "pass": true
+    },
+    {
+      "name": "原需求页面提供确认修改并提交",
+      "pass": true
+    },
+    {
+      "name": "原预算3000保留",
+      "pass": true
+    }
+  ]
+}

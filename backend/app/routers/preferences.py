@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from ..dependencies import get_current_user
 from ..repositories import sqlite_repository
+from ..repositories.business_store import BusinessStore
 from ..schemas import PreferencePayload, PreferenceRecord, User
 from ..services import TripNotFoundError, trip_service
 
@@ -34,11 +35,17 @@ def save_my_preference(
 ):
     with sqlite_repository.lock:
         trip = require_membership(trip_id, current_user)
-        if trip.status not in {"collecting", "ready_to_plan"}:
-            raise HTTPException(status_code=409, detail="开始规划后不能修改或补交原始需求")
+        # Generation freezes its input snapshot under this same repository lock.
+        # A save therefore either completes before that snapshot, or is rejected
+        # after the planning state has changed; it cannot alter an active run.
+        _, state, _ = BusinessStore(sqlite_repository).read(trip_id)
+        if trip.status not in {"collecting", "ready_to_plan"} or state.plans or state.active_run_id:
+            raise HTTPException(status_code=409, detail="V1 规划已开始，原始需求已锁定；后续调整请通过行程反馈与协商提出")
         existing = sqlite_repository.get_preference(trip_id, current_user.id)
-        if existing and existing.submitted:
-            raise HTTPException(status_code=409, detail="旅行需求已经提交，不能再次修改")
+        # Editing an already submitted record replaces it atomically. It does
+        # not withdraw the member's submission while the organizer is waiting.
+        if existing and existing.submitted and not payload.submitted:
+            payload = payload.model_copy(update={"submitted": True})
         if payload.submitted:
             if payload.budget is None or payload.budget <= 0:
                 raise HTTPException(status_code=422, detail="提交前请填写旅行预算")

@@ -31,9 +31,9 @@
           <view class="member-copy"><view><text class="member-name">{{ member.nickname }}</text><text v-if="member.role === 'organizer'" class="role-tag">发起人</text></view><text :class="['status',member.submitted?'done':'waiting']">{{ member.submitted ? '需求已提交' : '等待填写需求' }}</text></view>
           <button v-if="canManage && member.role !== 'organizer'" class="kick" @click="kickMember(member.id, member.nickname)">踢出</button>
         </view>
-        <view v-if="myMember?.submitted" class="preference-submitted"><text>✓</text><text>{{ canCollect ? '您的旅行需求已提交，请等候发起人进入下一阶段' : '您的旅行需求已提交' }}</text></view>
-        <button v-else-if="canCollect" class="preference-button" @click="openPreference">填写我的旅行需求</button>
-        <text v-else-if="myMember && trip.status !== 'dissolved'" class="locked-note">本次需求收集已结束，原始需求暂不可补交。</text>
+        <view v-if="myMember?.submitted" class="preference-submitted"><text>✓</text><text>{{ canCollect ? '您的旅行需求已提交，V1 开始生成前仍可修改' : '您的旅行需求已提交，原始需求已锁定' }}</text></view>
+        <button v-if="canCollect" class="preference-button" @click="openPreference">{{ myMember?.submitted ? '修改我的旅行需求' : '填写我的旅行需求' }}</button>
+        <text v-else-if="myMember && !myMember.submitted && trip.status !== 'dissolved'" class="locked-note">原始需求已锁定，后续调整请通过行程反馈与协商提出。</text>
         <text v-if="memberError" class="planning-error">{{ memberError }}</text>
         <text class="sync-tip">成员状态每 5 秒自动同步，也可以下拉刷新</text>
       </view>
@@ -429,7 +429,7 @@ function stopRefreshing() {
 }
 
 function openPreference() {
-  if (!canCollect.value || myMember.value?.submitted) return
+  if (!canCollect.value) return
   uni.navigateTo({ url: `/pages/preference/preference?tripId=${tripId.value}` })
 }
 

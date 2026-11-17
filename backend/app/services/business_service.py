@@ -11,7 +11,7 @@ from ..schemas.business import (
     RunView, StoredRun, utc_now,
 )
 from ..schemas.validation import ValidationFacts
-from ..validators.business_validator import validate_plan
+from ..validators.business_validator import normalize_plan_costs, validate_plan
 from .planning_port import PlanningInput
 from .decision_constraints import effective_preferences
 
@@ -268,6 +268,7 @@ class BusinessService:
                 plan.id = f"{trip_id}-v{run.target_version}"
                 plan.trip_id, plan.version = trip_id, run.target_version
                 facts = self.facts_provider(context.trip, plan)
+                normalize_plan_costs(plan, facts)
                 issues = validate_plan(plan, context.trip, context.preferences, facts)
                 with self.store.transaction(trip_id) as (trip, state):
                     if not self._still_active(trip, state, run_id):
@@ -448,6 +449,7 @@ class BusinessService:
             candidate = payload.plan
             if (candidate.id, candidate.trip_id, candidate.version) != (current.id, trip_id, current.version):
                 raise BusinessError(422, "immutable_identity", "手工修改不能改变计划 ID、旅行 ID 或 AI 版本")
+            normalize_plan_costs(candidate, facts)
             issues = validate_plan(candidate, trip,
                                    effective_preferences(self._preferences(trip), state.decisions, len(state.plans)), facts)
             if any(i.severity == "error" for i in issues):

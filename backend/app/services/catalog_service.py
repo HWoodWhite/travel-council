@@ -24,6 +24,11 @@ class CatalogService:
                 poi = self.catalog.get_poi(node.poi_id) if node.poi_id else None
                 # Don't attach one city's evidence to another city's node.
                 if poi and poi.city == normalize_city(node.city) and poi.timezone == "Asia/Shanghai":
+                    fresh_ticket = (poi.ticket_checked_on is not None
+                                    and 0 <= (today - poi.ticket_checked_on).days <= 30
+                                    and 0 <= (actual_day - today).days <= 30)
+                    if poi.ticket_cny is not None and fresh_ticket:
+                        facts.node_ticket_cny[node.id] = poi.ticket_cny
                     rule = poi.opening
                     assessment = opening_for_date(poi, actual_day, today=today)
                     if assessment.status in {"known", "closed"}:

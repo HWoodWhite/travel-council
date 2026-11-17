@@ -47,7 +47,9 @@
             <view><text class="field-label">所在城市</text><picker :range="cityChoices" :value="cityIndex(node.city)" :disabled="formLocked" @change="chooseNodeCity(node.id, $event)"><view class="picker">{{ node.city || '选择城市' }}<text>⌄</text></view></picker></view>
           </view>
           <view class="two-cols"><view><text class="field-label">开始时间</text><picker mode="time" :value="node.start_time" :disabled="formLocked" @change="updateNodeText(node.id, 'start_time', $event)"><view class="picker">{{ node.start_time }}<text>⌄</text></view></picker></view><view><text class="field-label">结束时间</text><picker mode="time" :value="node.end_time" :disabled="formLocked" @change="updateNodeText(node.id, 'end_time', $event)"><view class="picker">{{ node.end_time }}<text>⌄</text></view></picker></view></view>
-          <text class="field-label">此安排的人均费用估算（元）</text><input class="input" type="digit" :value="costText(node.estimated_cost)" :disabled="formLocked" @input="updateNodeCost(node.id, $event)" />
+          <text v-if="isUnverifiedLocation(node)" class="note">地点待核实。{{ node.estimated_cost > 0 ? '你填写的估算已计入当前节点合计，实际价格仍待核实。' : '费用未知，未计入当前费用合计；可填写个人估算，0不代表免费。' }}</text>
+          <text v-else-if="node.cost_status === 'unknown' && node.estimated_cost === 0" class="note">票价尚未核实；0不代表免费，可填写个人估算。</text>
+          <text class="field-label">此安排的人均费用估算（元）</text><input class="input" type="digit" :value="node.estimated_cost === 0 && node.cost_status !== 'verified' ? '' : costText(node.estimated_cost)" placeholder="可填写估算费用" :disabled="formLocked" @input="updateNodeCost(node.id, $event)" />
           <text class="field-label">安排说明</text><textarea class="textarea" :value="node.description" :maxlength="-1" :disabled="formLocked" auto-height @input="updateNodeText(node.id, 'description', $event)" />
           <view class="place-note"><text>{{ node.poi_id ? '此安排已关联目录地点。名称、费用和时间仍需核对。' : '自定义安排：地点、营业时间与交通条件仍需核实。' }}</text></view>
           <view class="place-actions"><button :disabled="formLocked" @click="openCatalog(node.id)">搜索并关联地点</button><button v-if="node.poi_id" :disabled="formLocked" @click="unlinkPoi(node.id)">解除地点关联</button></view>
@@ -78,6 +80,7 @@ import { catalogApi } from '../../services/modules/catalog'
 import { useManualPlan } from '../../composables/useManualPlan'
 import { clonePlan, addNode, removeNode, moveNode, validateManualPlan, calculateNodeCostTotal, makeNewNode, parseCostInput } from '../../services/manual-plan-draft'
 import type { Plan, TimelineNode } from '../../types/plan'
+import { isUnverifiedLocation } from '../../services/plan-cost'
 import type { Poi } from '../../types/catalog'
 import type { ApiValidationIssue } from '../../types/api'
 
@@ -131,7 +134,7 @@ function choosePace(event: unknown) { const item = paceChoices[Number(eventValue
 function updateDayTheme(day: number, event: unknown) { const value = textValue(event); if (value !== undefined) mutate((plan) => { const item = plan.days.find((item) => item.day === day); if (item) item.theme = value }) }
 function chooseDayCity(day: number, event: unknown) { const city = cityChoices.value[Number(eventValue(event))]; if (city) mutate((plan) => { const item = plan.days.find((item) => item.day === day); if (item) item.city = city }) }
 function updateNodeText(id: string, key: 'title' | 'description' | 'start_time' | 'end_time', event: unknown) { const value = textValue(event); if (value !== undefined) mutate((plan) => { const node = findNode(plan, id); if (node) node[key] = value }) }
-function updateNodeCost(id: string, event: unknown) { const value = textValue(event); if (value !== undefined) mutate((plan) => { const node = findNode(plan, id); if (node) node.estimated_cost = parseCostInput(value) }) }
+function updateNodeCost(id: string, event: unknown) { const value = textValue(event); if (value !== undefined) mutate((plan) => { const node = findNode(plan, id); if (node) { node.estimated_cost = parseCostInput(value); node.cost_status = node.estimated_cost > 0 ? 'estimated' : 'unknown' } }) }
 function chooseNodeCity(id: string, event: unknown) { const city = cityChoices.value[Number(eventValue(event))]; if (city) mutate((plan) => { const node = findNode(plan, id); if (node && node.city !== city) { node.city = city; node.poi_id = null } }); if (catalogNodeId.value === id) closeCatalog() }
 function chooseNodeType(id: string, event: unknown) { const item = nodeTypes[Number(eventValue(event))]; if (item) mutate((plan) => { const node = findNode(plan, id); if (node && node.type !== item.key) { node.type = item.key; node.poi_id = null } }) }
 

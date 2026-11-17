@@ -6,6 +6,34 @@ from ..schemas import Plan, ValidationIssue
 from ..schemas.validation import ValidationFacts
 
 
+def normalize_plan_costs(plan: Plan, facts: ValidationFacts) -> None:
+    """Replace model/client price claims with trusted quotes or estimates.
+
+    Zero without a fresh quote is unknown. Refresh warnings after manual edits
+    so positive personal estimates are not described as omitted from the total.
+    """
+    previous = set(plan.cost_warnings)
+    plan.warnings = [w for w in plan.warnings if w not in previous]
+    unknown = estimated = 0
+    for day in plan.days:
+        for node in day.nodes:
+            quote = facts.node_ticket_cny.get(node.id) if node.poi_id else None
+            if quote is not None and abs(node.estimated_cost - quote) <= 0.01:
+                node.cost_status = "verified"
+            elif node.estimated_cost > 0:
+                node.cost_status = "estimated"
+                estimated += 1
+            elif node.type == "rest" and node.estimated_cost == 0:
+                node.cost_status = "not_assessed"
+            else:
+                node.cost_status = "unknown"
+                unknown += 1
+    if unknown:
+        plan.warnings.append(f"待核实｜{unknown} 项安排费用未知，未计入当前费用合计；0不代表已确认免费，预算结论待核实")
+    if estimated:
+        plan.warnings.append(f"待核实｜当前费用合计包含 {estimated} 项估算费用，不是核实价格，预算结论待核实")
+
+
 def _minutes(value: str) -> int:
     if not re.fullmatch(r"\d{2}:\d{2}", value):
         raise ValueError("时间格式须为 HH:mm")
@@ -36,6 +64,7 @@ def validate_plan(plan: Plan, trip=None, preferences=(), facts: ValidationFacts 
         issue("cost_unverified", "费用信息不完整，不能判断整趟行程未超预算", severity="warning")
 
     seen, names, identifiers = set(), set(), set()
+    visited_names, visited_identifiers = set(), set()
     total_cost = 0.0
     intervals, walking_by_day = [], []
     start_date = datetime.strptime(trip.start_date, "%Y-%m-%d") if trip else None
@@ -51,6 +80,16 @@ def validate_plan(plan: Plan, trip=None, preferences=(), facts: ValidationFacts 
                 issue("duplicate_node_id", "行程节点 ID 不能为空或重复", node.id)
             seen.add(node.id)
             names.add(node.title.strip())
+            if node.type in {"poi", "meal"}:
+                visited_names.add(node.title.strip())
+                if node.poi_id:
+                    visited_identifiers.add(node.poi_id)
+            if trip and node.type in {"poi", "meal"} and not node.poi_id:
+                issue("location_unverified", f"「{node.title}」为待核实地点安排；地点、地址及实际可用性未确认", node.id, "warning")
+            if trip and node.cost_status == "unknown":
+                issue("cost_unverified", f"「{node.title}」费用未知，未计入当前费用合计，不能判断整趟行程未超预算", node.id, "warning")
+            elif trip and node.cost_status == "estimated":
+                issue("cost_unverified", f"「{node.title}」费用为估算且已计入当前合计，价格与预算结论仍待核实", node.id, "warning")
             if node.poi_id:
                 identifiers.add(node.poi_id)
             if trip and node.city not in {city.city for city in trip.cities}:
@@ -110,7 +149,7 @@ def validate_plan(plan: Plan, trip=None, preferences=(), facts: ValidationFacts 
             continue
         if pref.budget is not None and max(total_cost, plan.estimated_cost_per_member) > pref.budget:
             issue("budget_exceeded", "行程超出成员的预算上限")
-        if any(place.strip() not in names | identifiers for place in pref.must_visit):
+        if any(place.strip() not in visited_names | visited_identifiers for place in pref.must_visit):
             issue("missing_required_place", "行程未覆盖成员指定的必去地点（按 ID 或完整名称核对）")
         if any(place.strip() in names | identifiers for place in pref.avoid):
             issue("avoided_place", "行程包含成员明确排除的地点")

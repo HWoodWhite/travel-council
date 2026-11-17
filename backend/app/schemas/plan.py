@@ -29,8 +29,17 @@ class TimelineNode(BaseModel):
     start_time: str
     end_time: str
     estimated_cost: float = Field(default=0, allow_inf_nan=False)
+    # Server recomputes this from trusted facts; clients cannot grant verification.
+    cost_status: Literal["unknown", "verified", "estimated", "not_assessed"] = "not_assessed"
     description: str
     inspirations: List[InspirationLink] = Field(default_factory=list)
+
+    @computed_field
+    @property
+    def location_status(self) -> Literal["catalog", "unverified", "not_applicable"]:
+        if self.type not in {"poi", "meal"}:
+            return "not_applicable"
+        return "catalog" if self.poi_id else "unverified"
 
 
 class PlanDay(BaseModel):

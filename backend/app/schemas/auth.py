@@ -1,3 +1,5 @@
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 from .user import User
@@ -12,3 +14,4 @@ class AuthResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
     user: User
+    auth_mode: Literal["development", "wechat"] = "wechat"

@@ -1,0 +1,51 @@
+{
+  "platform": "H5 production build and real isolated HTTP",
+  "passed": 11,
+  "checks": [
+    {
+      "name": "UI01 submitted room exposes edit entry",
+      "status": "pass"
+    },
+    {
+      "name": "UI02 submitted preference DOM edit saves new budget",
+      "status": "pass"
+    },
+    {
+      "name": "UI03 reopening preference reads saved budget",
+      "status": "pass"
+    },
+    {
+      "name": "UI04 V1 published locks preference inputs and removes submit",
+      "status": "pass"
+    },
+    {
+      "name": "UI05 logout stays signed out beyond background poll period",
+      "status": "pass"
+    },
+    {
+      "name": "UI06 explicit original login restores identity and trip",
+      "status": "pass"
+    },
+    {
+      "name": "UI07 new test identity uses different account and onboarding",
+      "status": "pass"
+    },
+    {
+      "name": "UI08 switch back restores original test account and data",
+      "status": "pass"
+    },
+    {
+      "name": "UI09 single candidate requires visible explicit confirmation",
+      "status": "pass"
+    },
+    {
+      "name": "UI10 confirmed room flow publishes V1 preserving both required places",
+      "status": "pass"
+    },
+    {
+      "name": "UI11 unknown location and price are visibly labeled, never a free ticket",
+      "status": "pass"
+    }
+  ],
+  "external_services": "stubbed; real map, model and WeChat login not tested"
+}

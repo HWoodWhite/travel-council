@@ -112,7 +112,8 @@ export function buildPlanningTasks(
     }
 
     if (me.submitted) {
-      add('need-done', 'completed', '✓', '旅行需求已提交', '已保存你本次提交的需求', '查看需求', `/pages/preference/preference?tripId=${encodeURIComponent(trip.id)}`)
+      const editable = canCollectPreferences(trip.status)
+      add('need-done', 'completed', '✓', '旅行需求已提交', editable ? 'V1 开始生成前仍可修改；确认修改后会更新本次提交' : '原始需求已锁定；后续调整请通过行程反馈与协商提出', editable ? '修改需求' : '查看需求', `/pages/preference/preference?tripId=${encodeURIComponent(trip.id)}`)
     } else if (canCollectPreferences(trip.status)) {
       add('need', 'pending', '✎', '填写我的旅行需求', '补充预算、节奏、兴趣、饮食和步行限制', '去填写', `/pages/preference/preference?tripId=${encodeURIComponent(trip.id)}`)
     } else {

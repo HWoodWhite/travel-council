@@ -22,6 +22,8 @@
         <view class="menu-row" @click="openPage('/pages/recycle/recycle')"><view class="menu-icon">♲</view><view><text>回收站</text><text>删除的旅行保留14天，可随时恢复</text></view><text>›</text></view>
         <view class="menu-row" @click="openPage('/pages/faq/faq')"><view class="menu-icon">?</view><view><text>常见问题</text><text>查看创建、协作、反馈和删除规则</text></view><text>›</text></view>
         <view class="menu-row" @click="openPage('/pages/about/about')"><view class="menu-icon">✦</view><view><text>关于智游plan</text><text>产品介绍、使用流程与功能说明</text></view><text>›</text></view>
+        <view class="menu-row logout-row" @click="signOut"><view class="menu-icon">↪</view><view><text>{{ signingOut ? '正在退出…' : '退出登录' }}</text><text>保留账号资料和旅行记录，退出后可重新登录</text></view><text>›</text></view>
+        <view v-if="developmentMode" class="menu-row" @click="signOut"><view class="menu-icon">⇄</view><view><text>切换测试身份</text><text>退出后可新建测试身份，或切回本机已有身份</text></view><text>›</text></view>
       </view>
     </view>
 
@@ -56,13 +58,15 @@
 import { computed, reactive, ref } from 'vue'
 import { onShow } from '@dcloudio/uni-app'
 import AppHeader from '../../components/AppHeader.vue'
-import { ensureLogin } from '../../services/modules/auth'
+import { ensureLogin, getAuthMode, isExplicitlyLoggedOut, logout } from '../../services/modules/auth'
 import { tripApi } from '../../services/modules/trips'
 import { userApi } from '../../services/modules/users'
 import { resolveAssetUrl } from '../../services/request'
 import type { User } from '../../types/user'
 
 const user = ref<User | null>(null)
+const signingOut = ref(false)
+const developmentMode = ref(false)
 const editing = ref(false)
 const saving = ref(false)
 const uploading = ref(false)
@@ -94,6 +98,25 @@ function saveTemplate() {
 }
 
 function openPage(url: string) { uni.navigateTo({ url }) }
+
+function signOut() {
+  if (signingOut.value || saving.value || uploading.value) return
+  uni.showModal({
+    title: '退出登录', content: '退出后将停止当前账号的同步，账号资料和旅行记录会保留。',
+    success: async (result) => {
+      if (!result.confirm || signingOut.value) return
+      signingOut.value = true
+      const pendingLogout = logout()
+      user.value = null
+      stats.total = stats.organized = stats.ended = 0
+      editing.value = templateEditing.value = false
+      uni.reLaunch({ url: '/pages/login/login' })
+      const resultLogout = await pendingLogout
+      if (!resultLogout.revoked && isExplicitlyLoggedOut()) uni.showToast({ title: '已退出本机登录，网络恢复后请重新登录', icon: 'none' })
+      signingOut.value = false
+    },
+  })
+}
 
 const avatarSrc = computed(() => resolveAssetUrl(user.value?.avatar_url))
 const avatarFallback = computed(() => (user.value?.nickname || '旅').slice(0, 1))
@@ -167,6 +190,7 @@ onShow(async () => {
     await ensureLogin()
     const [profile, trips] = await Promise.all([userApi.me(), tripApi.list()])
     user.value = profile
+    getAuthMode().then((mode) => { developmentMode.value = mode === 'development' }).catch(() => { developmentMode.value = false })
     stats.total = trips.length
     stats.organized = trips.filter((trip) => trip.organizer_id === profile.id).length
     const now = Date.now()

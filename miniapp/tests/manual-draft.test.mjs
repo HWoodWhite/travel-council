@@ -13,6 +13,22 @@ const plan = () => ({ id: 'p1', trip_id: 't1', version: 1, name: '路线', score
 const trip = { id: 't1', days: 2, start_date: '2099-01-01', start_time: '09:00', end_date: '2099-01-02', end_time: '18:00', cities: [{ city: '广州' }, { city: '佛山' }] }
 const codes = (p, t = trip, b) => sut.validateManualPlan(p, t, b).map(i => i.code)
 
+test('unknown catalog ticket is displayed as unverified rather than free', () => {
+  assert.match(sut.nodeCostText(node('a', { estimated_cost: 0, cost_status: 'unknown' })), /费用待核实/)
+  assert.doesNotMatch(sut.nodeCostText(node('a', { estimated_cost: 0, cost_status: 'unknown' })), /¥0/)
+})
+
+test('positive custom estimate is shown and included in the total', () => {
+  const custom = node('a', { poi_id: null, estimated_cost: 500, cost_status: 'estimated' })
+  assert.match(sut.nodeCostText(custom), /估算 ¥500.*已计入合计/)
+  assert.doesNotMatch(sut.nodeCostText(custom), /未计入/)
+})
+
+test('a verified zero ticket differs from an unknown zero', () => {
+  assert.equal(sut.nodeCostText(node('a', { estimated_cost: 0, cost_status: 'verified' })), '已核实 ¥0')
+  assert.match(sut.nodeCostText(node('a', { poi_id: null, estimated_cost: 0, cost_status: 'verified' })), /待核实/)
+})
+
 test('cloning isolates nodes, warning lists and inspiration links from the published plan', () => {
   const original = plan(), copy = sut.clonePlan(original)
   copy.days[0].nodes[0].title = 'edit'; copy.days[0].nodes[0].inspirations[0].title = 'edit'; copy.warnings.push('new')

@@ -18,3 +18,4 @@ class ValidationFacts(BaseModel):
     places: dict[str, PlaceFacts] = Field(default_factory=dict)
     legs: dict[str, LegFacts] = Field(default_factory=dict)
     node_walking_minutes: dict[str, Annotated[int, Field(ge=0)]] = Field(default_factory=dict)
+    node_ticket_cny: dict[str, Annotated[float, Field(ge=0, allow_inf_nan=False)]] = Field(default_factory=dict)

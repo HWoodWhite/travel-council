@@ -1,5 +1,7 @@
 # 智游plan（Travel Council）
 
+> **`integration/abcd` 当前联调版本（2026-11-17）**：上次推送后新增V1前需求修改、退出登录及本地测试账号切换、缺失必去地点的待核实草稿、费用状态显示及启动更新识别。新增功能、检查结果和尚未完成的AI／地点处理问题见 **[本次增量说明](docs/ABCD_UPDATE_2026-11-17.md)**。默认入口仍是离线流程测试，不能视为完整AI产品验收。以下ABC和模块状态表属于早期交接记录，当前ABCD状态以增量说明和[联调日志](docs/ABCD_INTEGRATION_LOG.md)为准。
+
 > **A+B+C 联调分支 `integration/abc`**：已整合 A `309a376`、C `26bb10b`、B `215f85b`；合并后 169 项后端测试、59 个三人流程检查点通过。D 尚未合入，已知功能缺口仍需处理。启动方式、D 合并步骤和完整限制见 [ABC 整合交接](docs/ABC_INTEGRATION.md)。下面模块阶段性记录请结合该交接说明阅读。
 
 A模块文档：[交付范围与技术契约](docs/A_DELIVERY.md)、[B/D接入说明](docs/A_INTEGRATION.md)、[地图服务配置](docs/A_MAP_SETUP.md)、[验证报告](docs/A_TEST_REPORT.md)。交付分支feat/a-data-storage包含业务后端基线8f1e804，变更入口为[PR #2](https://github.com/ljllynn126/travel-council/pull/2)。后端最近124项回归通过；真实模型、前端/真机及多人流程需联合验收。

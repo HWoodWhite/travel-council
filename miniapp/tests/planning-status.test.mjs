@@ -78,6 +78,22 @@ test('collecting tasks wait only for actual missing preferences and stop after p
   assert.equal(afterStart.some((task) => task.id.endsWith('-generate')), false)
 })
 
+test('a submitted member can edit requirements before V1 and only view them once planning starts', () => {
+  for (const userId of ['owner', 'member']) {
+    for (const status of ['collecting', 'ready_to_plan']) {
+      const task = taskFor(status, userId, 'need-done')
+      assert.equal(task.action, '修改需求')
+      assert.match(task.description, /V1 开始生成前仍可修改/)
+      assert.match(task.route, /^\/pages\/preference\/preference\?tripId=/)
+    }
+    for (const status of ['planning', 'awaiting_decision', 'reviewing', 'revising', 'manual_resolution', 'confirmed']) {
+      const task = taskFor(status, userId, 'need-done')
+      assert.equal(task.action, '查看需求')
+      assert.match(task.description, /原始需求已锁定/)
+    }
+  }
+})
+
 test('ready_to_plan offers generation to the organizer and a room waiting entry to members', () => {
   const ownerTask = taskFor('ready_to_plan', 'owner', 'generate')
   const memberTask = taskFor('ready_to_plan', 'member', 'generate')

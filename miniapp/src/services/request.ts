@@ -8,6 +8,7 @@ export const AUTH_TOKEN_KEY = 'authToken'
 export interface RequestOptions {
   method?: 'GET' | 'POST' | 'PUT' | 'DELETE'
   data?: string | object | ArrayBuffer
+  allowSessionChange?: boolean
 }
 
 export type QueryValue = string | number | boolean | null | undefined
@@ -38,6 +39,10 @@ export function request<T>(path: string, options: RequestOptions = {}): Promise<
       timeout: 15000,
       success: (response) => {
         if (response.statusCode >= 200 && response.statusCode < 300) {
+          if (token && !options.allowSessionChange && uni.getStorageSync(AUTH_TOKEN_KEY) !== token) {
+            reject(parseApiError(401, { detail: { code: 'auth_session_changed', message: '登录状态已变化，请重新读取。' } }))
+            return
+          }
           resolve(response.data as T)
           return
         }

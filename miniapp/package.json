@@ -36,7 +36,7 @@
     "build:quickapp-webview-huawei": "uni build -p quickapp-webview-huawei",
     "build:quickapp-webview-union": "uni build -p quickapp-webview-union",
     "type-check": "vue-tsc --noEmit",
-    "test:api": "node --test tests/api.test.mjs tests/planning.test.mjs tests/planning-status.test.mjs tests/decisions.test.mjs tests/feedback.test.mjs tests/revision.test.mjs tests/history.test.mjs tests/confirmation.test.mjs tests/manual-draft.test.mjs tests/manual-plan.test.mjs"
+    "test:api": "node --test tests/api.test.mjs tests/logout.test.mjs tests/planning.test.mjs tests/planning-status.test.mjs tests/decisions.test.mjs tests/feedback.test.mjs tests/revision.test.mjs tests/history.test.mjs tests/confirmation.test.mjs tests/manual-draft.test.mjs tests/manual-plan.test.mjs"
   },
   "dependencies": {
     "@dcloudio/uni-app": "3.0.0-5030420261029002",

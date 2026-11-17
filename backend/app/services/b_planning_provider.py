@@ -19,6 +19,7 @@ Confirmed boundaries (team decisions 2026-11-16, updated for C's feedback):
 from __future__ import annotations
 
 import json
+import copy
 import logging
 import os
 import re
@@ -32,7 +33,7 @@ from ..repositories.catalog_repository import CatalogRepository
 from ..schemas import Plan
 from ..schemas.business import DecisionQuestion
 from ..schemas.catalog import normalize_city
-from ..schemas.planning_data import LegQuery, PlanningDataBundle, PlanningDataRequest, PlaceQuery
+from ..schemas.planning_data import DataIssue, LegQuery, PlanningDataBundle, PlanningDataRequest, PlaceQuery
 from .b_llm_client import DeepSeekClient, PlannerError
 from .planning_data_service import PlanningDataService, normalized_name
 from .planning_port import PlanningInput
@@ -58,6 +59,7 @@ DRAFT_CODES = frozenset({
     "missing_field", "offline_route_missing", "transport_estimate",
     "entrance_unverified", "entrance_access_unverified",
     "unresolved_endpoint", "unsupported_mode",
+    "unverified_required_place", "online_lookup_unavailable",
 })
 
 SYSTEM_PROMPT = (
@@ -72,6 +74,8 @@ SYSTEM_PROMPT = (
     "人均总额不小于各节点费用之和；只包含给定城市，且节点城市必须与该地点在目录中的城市一致；"
     "不要编造未提供的门票、营业时间或交通数据；票价未知时 estimated_cost 填 0（服务端会按目录票价与各节点费用之和重算总额，并标注未知与估算费用）。"
     "每个节点的 city 必须与该节点 poi_id 在目录中的城市一致；无 poi_id 的节点城市只能是行程城市之一。"
+    "给定地点中 id=null 的条目是用户指定但未核实的地点，必须按原名称和给定城市保留，"
+    "poi_id=null，不得伪造地点ID、地址、票价、营业时间或声称该安排可实际执行。"
 )
 
 
@@ -153,7 +157,8 @@ class DeterministicPlanner:
                     "start_time": self._clock(begin),
                     "end_time": self._clock(begin + duration),
                     "estimated_cost": cost,
-                    "description": f"地点来自 A 官方目录 {poi.get('id')}；未核实字段以提示为准。",
+                    "description": (f"地点来自 A 目录 {poi.get('id')}；未核实字段以提示为准。"
+                                    if poi.get('id') else "待核实地点安排：按成员原始要求保留，地点、费用、营业和交通尚未核实；时间仅为草稿预留。"),
                 })
             if not nodes:
                 nodes.append({
@@ -296,6 +301,47 @@ class BPlanningProvider:
                     return poi
         return None
 
+    @staticmethod
+    def _assigned_cities(context: PlanningInput) -> dict[str, str]:
+        """Only trusted effects of an explicitly selected, confirmed decision apply."""
+        cities = {normalize_city(city.city) for city in context.trip.cities}
+        result = {}
+        for decision in context.decisions or []:
+            selected = getattr(decision, "selected_option_index", None)
+            effects = getattr(decision, "option_effects", [])
+            if (getattr(decision, "status", None) != "confirmed"
+                    or getattr(decision, "kind", None) != "place_selection"
+                    or getattr(decision, "target_version", 1) > context.target_version
+                    or not isinstance(selected, int) or isinstance(selected, bool)
+                    or len(effects) != len(decision.options) or not 0 <= selected < len(effects)):
+                continue
+            effect = effects[selected]
+            assignments = (effect.get("assign_must_visit_city", {}) if isinstance(effect, dict)
+                           else getattr(effect, "assign_must_visit_city", {}))
+            for term, city in assignments.items():
+                if normalize_city(city) in cities:
+                    result[term] = normalize_city(city)
+        return result
+
+    def _city_questions(self, context: PlanningInput) -> list[DecisionQuestion]:
+        cities = list(dict.fromkeys(normalize_city(c.city) for c in context.trip.cities))
+        if len(cities) < 2:
+            return []
+        assigned = self._assigned_cities(context)
+        questions = []
+        for term in self._constraints(context)["must_visit"]:
+            if term in assigned or self.catalog.get_poi(term) is not None:
+                continue
+            if any(self.catalog.list_pois(city, keyword=term, limit=1) for city in cities):
+                continue
+            questions.append(DecisionQuestion(
+                kind="place_selection", target_version=context.target_version,
+                question=f"「{term}」尚未匹配到目录地点，请确认它属于本次哪座城市；确认后将先保留为待核实安排。",
+                options=[f"在{city}安排「{term}」（地点及费用待核实）" for city in cities],
+                option_effects=[{"assign_must_visit_city": {term: city}} for city in cities],
+            ))
+        return questions[:10]
+
     def _build_request(self, context: PlanningInput, excluded: set[str] | None = None) -> PlanningDataRequest:
         context = replace(context, preferences=effective_preferences(
             context.preferences, context.decisions, context.target_version))
@@ -306,6 +352,7 @@ class BPlanningProvider:
         decision_text = self._decision_text(context)
         decision_ids = self._decision_ids(context)
         must = list(dict.fromkeys(x for p in context.preferences for x in p.must_visit))
+        assigned = self._assigned_cities(context)
         places: list[PlaceQuery] = []
         used_ids: set[str] = set()
 
@@ -327,6 +374,13 @@ class BPlanningProvider:
                 candidates = [p for p in hits
                               if p.id not in excluded and p.id not in used_ids]
                 if not candidates:
+                    # Query missing required places too. No directory hit is not
+                    # proof of nonexistence and must never erase a user's need.
+                    known_in_trip = (explicit is not None or any(
+                        self.catalog.list_pois(other, keyword=term, limit=1) for other in cities))
+                    required_city = assigned.get(term) or (cities[0] if len(cities) == 1 else None)
+                    if not known_in_trip and required_city == city:
+                        add(city, term)
                     continue
                 picked = self._resolve_candidate(candidates, decision_ids, decision_text)
                 if picked is not None:
@@ -367,7 +421,10 @@ class BPlanningProvider:
         return PlanningDataRequest(
             visit_date=date.fromisoformat(context.trip.start_date),
             places=places[:10],
-            allow_online=False,
+            # Explicit opt-in; the local launcher clears map credentials and
+            # therefore always remains offline. Existing A quotas/cache apply.
+            allow_online=(os.getenv("B_PLANNER_ALLOW_ONLINE", "").strip() == "1"
+                          and bool(os.getenv("AMAP_WEB_SERVICE_KEY", "").strip())),
             max_requests=12,
         )
 
@@ -377,12 +434,39 @@ class BPlanningProvider:
             if self.bind_run:
                 if not context.run_id:
                     raise PlannerError("规划上下文缺少 run_id，无法绑定任务供数")
-                return service.prepare_for_run(context.trip.id, context.run_id, request)
-            return service.prepare(request)
+                bundle = service.prepare_for_run(context.trip.id, context.run_id, request)
+            else:
+                bundle = service.prepare(request)
+            if request.allow_online and any(i.code in SERVICE_ERROR_CODES for i in bundle.issues):
+                offline = request.model_copy(update={"allow_online": False})
+                bundle = (service.prepare_for_run(context.trip.id, context.run_id, offline)
+                          if self.bind_run else service.prepare(offline))
+                bundle = copy.deepcopy(bundle)
+                bundle.issues.append(DataIssue(code="online_lookup_unavailable", blocking=False,
+                    message="在线地点查询暂不可用；已改用本地资料和待核实安排，未将缺失数据视为已验证"))
+            # A reports missing entities truthfully. B may retain ONLY exact
+            # user-specified requirements as explicitly unverified draft nodes.
+            pending = self._unverified_entries(context, bundle)
+            pending_keys = {p.key for p in bundle.places
+                            if any(p.query == x["name"] and p.city == x["city"] for x in pending)}
+            if pending_keys:
+                bundle = copy.deepcopy(bundle)
+                bundle.issues = [DataIssue(code="unverified_required_place", place_key=i.place_key,
+                    blocking=False, message="必去地点未匹配可靠目录记录，将按原要求保留为待核实安排")
+                    if i.code == "no_reliable_match" and i.place_key in pending_keys else i
+                    for i in bundle.issues]
+            return bundle
         except PlannerError:
             raise
         except ValueError as error:
             raise PlannerError(f"A 供数服务拒绝请求：{error}") from error
+
+    def _unverified_entries(self, context: PlanningInput, bundle) -> list[dict]:
+        required = set(self._constraints(context)["must_visit"])
+        return [{"id": None, "name": p.query, "city": p.city,
+                 "category": "attraction", "ticket_cny": None, "suggested_minutes": None}
+                for p in bundle.places
+                if p.status in {"not_found", "unavailable"} and p.query in required]
 
     def _with_legs(self, context: PlanningInput, request: PlanningDataRequest,
                    first_bundle: PlanningDataBundle) -> PlanningDataBundle:
@@ -409,9 +493,9 @@ class BPlanningProvider:
                 if getattr(poi, "district", None):
                     label = f"{label}（{poi.district}）"
                 options.append(f"{label[:100]}{OPTION_ID_MARK.format(poi.id)}")
-            if len(options) >= 2:
+            if options:
                 questions.append(DecisionQuestion(
-                    question=f"「{place.query}」匹配到多个候选地点，请确认本次安排哪一个？",
+                    question=(f"「{place.query}」找到以下候选地点，请明确确认本次安排哪一个；候选名称不代表营业和费用已核实。"),
                     options=options,
                     kind="place_selection", target_version=target_version,
                     option_effects=[{"replace_must_visit": {place.query: poi.id}}
@@ -501,7 +585,7 @@ class BPlanningProvider:
             "category": poi.category,
             "ticket_cny": getattr(poi, "ticket_cny", None),
             "suggested_minutes": getattr(poi, "suggested_minutes", None),
-        } for poi in pois]
+        } for poi in pois] + self._unverified_entries(context, bundle)
         return {
             "trip": self._trip_brief(context),
             "target_version": context.target_version,
@@ -525,7 +609,7 @@ class BPlanningProvider:
         }
 
     def _finalize(self, context: PlanningInput, raw: Any, allowed: dict[str, dict],
-                  extra_warnings: list[str]) -> Plan:
+                  extra_warnings: list[str], unverified_entries=()) -> Plan:
         if not isinstance(raw, dict):
             raise PlannerError("模型输出格式错误，顶层应为对象")
         data = dict(raw)
@@ -546,11 +630,28 @@ class BPlanningProvider:
         verified_total = 0.0
         estimated_items: list[tuple[str, float]] = []
         unknown_poi = 0
+        pending = {(p["name"], p["city"]) for p in unverified_entries}
+        pending_warnings = []
         for day in data["days"]:
             for node in day["nodes"]:
+                if (node.get("title"), node.get("city")) in pending:
+                    # A model cannot hide an unresolved required location by
+                    # relabelling it as a rest/meal or claiming a verified price.
+                    node["poi_id"], node["type"] = None, "poi"
                 poi_id = node.get("poi_id")
                 cost = float(node.get("estimated_cost") or 0)
                 if poi_id is None:
+                    if node.get("type") == "poi":
+                        if (node.get("title"), node.get("city")) not in pending:
+                            raise PlannerError("模型返回了未提供的自定义地点，不能将它冒充用户指定地点")
+                        node["estimated_cost"] = 0.0
+                        node["cost_status"] = "unknown"
+                        node["description"] = "待核实地点安排：按成员原始要求保留，地点、地址、费用、营业时间和交通尚未确认；时间仅为草稿预留。"
+                        unknown_poi += 1
+                        pending_warnings.append(f"{UNVERIFIED_PREFIX}「{node['title']}」尚无可靠地点记录；当前仅为需求安排草稿，不能视为已核实可游览，费用未知且未计入已知费用合计")
+                        continue
+                    node["cost_status"] = ("estimated" if cost > 0 else
+                                           "not_assessed" if node.get("type") == "rest" else "unknown")
                     # meal / intercity_transport etc. have no catalog price
                     # source; their cost is an AI estimate, not a verified fact.
                     if cost > 0 and node.get("type") != "rest":
@@ -566,9 +667,11 @@ class BPlanningProvider:
                 ticket = allowed[poi_id].get("ticket_cny")
                 if ticket is None:
                     node["estimated_cost"] = 0.0
+                    node["cost_status"] = "unknown"
                     unknown_poi += 1
                 else:
                     node["estimated_cost"] = float(ticket)
+                    node["cost_status"] = "verified"
                     verified_total += float(ticket)
 
         total = round(sum(float(n.get("estimated_cost") or 0)
@@ -586,7 +689,7 @@ class BPlanningProvider:
             warnings.append(
                 f"{UNVERIFIED_PREFIX}费用待核实：{unknown_poi} 个节点门票价格未知、未计入总额，"
                 f"已核实票价合计 {round(verified_total, 2)} CNY；不能据此判断整趟行程未超预算")
-        data["warnings"] = list(dict.fromkeys(warnings))
+        data["warnings"] = list(dict.fromkeys(pending_warnings + warnings))
         try:
             return Plan.model_validate(data)
         except Exception as error:
@@ -613,6 +716,8 @@ class BPlanningProvider:
             context.preferences, context.decisions, context.target_version))
         if questions := self._hard_conflicts(context):
             return questions
+        if questions := self._city_questions(context):
+            return questions
         excluded: set[str] = set()
         request, bundle = None, None
         for attempt in range(2):
@@ -633,19 +738,20 @@ class BPlanningProvider:
                     continue
                 raise PlannerError(f"数据阻塞，需替换地点或调整路线：{hard[0].message}")
             break
-        if not [place for place in bundle.places if place.selected is not None]:
+        pending = self._unverified_entries(context, bundle)
+        if not [place for place in bundle.places if place.selected is not None] and not pending:
             raise PlannerError("供数不可用：没有可核实的目录地点")
         bundle = self._with_legs(context, request, bundle)
         self._raise_on_service_or_hard(bundle)
         pois = [place.selected for place in bundle.places if place.selected is not None]
-        if not pois:
+        if not pois and not pending:
             raise PlannerError("供数不可用：二次取证后没有可核实的目录地点")
         spec = self._spec(context, bundle, pois)
         raw = self.planner.plan(spec)
         allowed = {poi.id: {"name": poi.name, "city": poi.city,
                             "ticket_cny": getattr(poi, "ticket_cny", None)}
                    for poi in pois}
-        return self._finalize(context, raw, allowed, self._warnings(bundle))
+        return self._finalize(context, raw, allowed, self._warnings(bundle), pending)
 
     def repair(self, context: PlanningInput, plan: Plan, issues):
         context = replace(context, preferences=effective_preferences(
@@ -654,9 +760,11 @@ class BPlanningProvider:
         # Reuse the same supply path as generate so expired/unknown prices stay
         # normalized instead of being re-read from the raw catalog (C feedback #2).
         pois: list[dict] = []
+        pending = []
         try:
             request = self._build_request(context)
             bundle = self._prepare(context, request)
+            pending = self._unverified_entries(context, bundle)
             pois = [{"id": p.id, "name": p.name, "city": p.city,
                      "category": p.category, "ticket_cny": getattr(p, "ticket_cny", None),
                      "suggested_minutes": None}
@@ -676,7 +784,7 @@ class BPlanningProvider:
             "trip": self._trip_brief(context),
             "target_version": context.target_version,
             "constraints": self._constraints(context),
-            "pois": pois,
+            "pois": pois + pending,
             "feedback": [{"decision": f.decision, "content": f.content, "node_id": f.node_id}
                          for f in context.feedback],
             "decisions": [{"question": d.question, "interpretation": d.interpretation}
@@ -686,7 +794,7 @@ class BPlanningProvider:
         raw = self.planner.repair(spec, plan.model_dump(mode="json"), problem)
         allowed = {p["id"]: {"name": p["name"], "city": p["city"], "ticket_cny": p["ticket_cny"]}
                    for p in pois}
-        return self._finalize(context, raw, allowed, list(plan.warnings))
+        return self._finalize(context, raw, allowed, list(plan.warnings), pending)
 
     def interpret(self, question, content: str) -> str:
         effects = getattr(question, "option_effects", [])
@@ -697,6 +805,8 @@ class BPlanningProvider:
                        for term, poi_id in effect.replace_must_visit.items()]
             changes += [f'本次放宽“{term}”的必去要求' for term in effect.waive_must_visit]
             changes += [f'本次放宽“{term}”的避开要求' for term in effect.waive_avoid]
+            changes += [f'“{term}”按成员要求安排在{city}，地点及费用仍待核实'
+                        for term, city in effect.assign_must_visit_city.items()]
             text = ("【协商结论解读（待发起人确认）】\n"
                     f"待决策事项：{question.question}\n"
                     f"发起人提交的群聊结论：{content}\n"

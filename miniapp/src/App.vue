@@ -1,33 +1,38 @@
 <script setup lang="ts">
 import { onHide, onLaunch, onShow } from '@dcloudio/uni-app'
-import { ensureLogin, isProfileComplete, POST_ONBOARDING_ROUTE_KEY } from './services/modules/auth'
+import { AUTH_STATE_EVENT, ensureLogin, isExplicitlyLoggedOut, isProfileComplete, POST_ONBOARDING_ROUTE_KEY } from './services/modules/auth'
 import { tripApi } from './services/modules/trips'
 
 let membershipTimer: ReturnType<typeof setInterval> | null = null
 let membershipSyncing = false
 let lastRemovedTripId = ''
+let membershipRevision = 0
 
 async function syncMemberships() {
-  if (membershipSyncing) return
+  if (membershipSyncing || isExplicitlyLoggedOut()) return
+  const revision = membershipRevision
+  const current = () => revision === membershipRevision && !isExplicitlyLoggedOut()
   membershipSyncing = true
   try {
     await ensureLogin()
+    if (!current()) return
     const trips = await tripApi.list()
+    if (!current()) return
     const activeIds = trips.map((trip) => trip.id)
     const activeSet = new Set(activeIds)
     uni.$emit('membership-trips-updated', activeIds)
 
     const pages = getCurrentPages() as Array<{ route?: string; options?: Record<string, string> }>
-    const current = pages[pages.length - 1]
-    const pageTripId = String(current?.options?.tripId || '')
+    const page = pages[pages.length - 1]
+    const pageTripId = String(page?.options?.tripId || '')
     const guardedRoutes = ['pages/room/room', 'pages/preference/preference', 'pages/plan/plan']
-    if (pageTripId && guardedRoutes.includes(current?.route || '') && !activeSet.has(pageTripId)) {
+    if (pageTripId && guardedRoutes.includes(page?.route || '') && !activeSet.has(pageTripId)) {
       uni.removeStorageSync('currentTripId')
       if (lastRemovedTripId !== pageTripId) {
         lastRemovedTripId = pageTripId
         uni.showToast({ title: '你已不在这场旅行中', icon: 'none' })
       }
-      setTimeout(() => uni.switchTab({ url: '/pages/travel/travel' }), 350)
+      setTimeout(() => { if (current()) uni.switchTab({ url: '/pages/travel/travel' }) }, 350)
     } else if (!pageTripId || activeSet.has(pageTripId)) {
       lastRemovedTripId = ''
     }
@@ -39,12 +44,15 @@ async function syncMemberships() {
 }
 
 function startMembershipSync() {
-  if (membershipTimer) clearInterval(membershipTimer)
+  stopMembershipSync()
+  if (isExplicitlyLoggedOut()) return
   syncMemberships()
   membershipTimer = setInterval(syncMemberships, 3000)
 }
 
 function stopMembershipSync() {
+  membershipRevision += 1
+  lastRemovedTripId = ''
   if (membershipTimer) clearInterval(membershipTimer)
   membershipTimer = null
 }
@@ -59,6 +67,11 @@ function launchRoute(options: { path?: string; query?: Record<string, string | n
 
 onLaunch(async (options) => {
   const launchOptions = (options || {}) as { path?: string; query?: Record<string, string | number> }
+  uni.$on(AUTH_STATE_EVENT, (loggedIn: boolean) => loggedIn ? startMembershipSync() : stopMembershipSync())
+  if (isExplicitlyLoggedOut()) {
+    if (launchOptions.path !== 'pages/login/login') uni.reLaunch({ url: '/pages/login/login' })
+    return
+  }
   try {
     const user = await ensureLogin()
     if (!isProfileComplete(user) && launchOptions.path !== 'pages/onboarding/onboarding') {

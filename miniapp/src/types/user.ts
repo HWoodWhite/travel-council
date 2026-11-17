@@ -11,4 +11,5 @@ export interface AuthResponse {
   access_token: string
   token_type: 'bearer'
   user: User
+  auth_mode?: 'development' | 'wechat'
 }
