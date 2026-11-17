@@ -41,6 +41,10 @@
 			"style": {"navigationBarTitleText": "完整行程", "navigationBarBackgroundColor": "#f4faef"}
 		},
 		{
+			"path": "pages/plan-edit/plan-edit",
+			"style": {"navigationBarTitleText": "编辑行程", "navigationBarBackgroundColor": "#f4faef"}
+		},
+		{
 			"path": "pages/recycle/recycle",
 			"style": {"navigationBarTitleText": "回收站", "navigationBarBackgroundColor": "#f4faef"}
 		},

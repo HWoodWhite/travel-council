@@ -1,13 +1,13 @@
-import { request } from '../request'
+import type { FeedbackOverview, FeedbackPayload, FeedbackRecord } from '../../types/feedback'
+import { request, withQuery } from '../request'
 
-export interface FeedbackPayload {
-  plan_id: string
-  decision: 'accept' | 'needs_changes'
-  content?: string
-  node_id?: string
-}
+export type { FeedbackPayload } from '../../types/feedback'
 
 export const feedbackApi = {
   submit: (tripId: string, data: FeedbackPayload) =>
-    request<void>(`/api/trips/${tripId}/feedback`, { method: 'POST', data }),
+    request<FeedbackRecord>(`/api/trips/${encodeURIComponent(tripId)}/feedback`, { method: 'POST', data }),
+  getMine: (tripId: string, version?: number) =>
+    request<FeedbackRecord | null>(withQuery(`/api/trips/${encodeURIComponent(tripId)}/feedback/me`, { version })),
+  getOverview: (tripId: string, version?: number) =>
+    request<FeedbackOverview>(withQuery(`/api/trips/${encodeURIComponent(tripId)}/feedback`, { version })),
 }

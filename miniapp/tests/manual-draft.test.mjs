@@ -1,0 +1,122 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { loadApi } from './load-api.mjs'
+const sut = await loadApi()
+const node = (id = 'a', extra = {}) => ({ id, poi_id: 'poi-original', type: 'poi', city: '广州', title: id,
+  start_time: '10:00', end_time: '11:00', estimated_cost: 10, description: 'original',
+  inspirations: [{ platform: 'other', title: '来源', source_url: 'https://example.com' }], ...extra })
+const plan = () => ({ id: 'p1', trip_id: 't1', version: 1, name: '路线', score: 80, estimated_cost_per_member: 30,
+  pace: 'balanced', summary: '原摘要', warnings: ['原待核实事项'], days: [
+    { day: 1, city: '广州', theme: 'day1', nodes: [node('a'), node('b', { start_time: '12:00', end_time: '13:00' })] },
+    { day: 2, city: '佛山', theme: 'day2', nodes: [node('c', { city: '佛山' })] },
+  ] })
+const trip = { id: 't1', days: 2, start_date: '2099-01-01', start_time: '09:00', end_date: '2099-01-02', end_time: '18:00', cities: [{ city: '广州' }, { city: '佛山' }] }
+const codes = (p, t = trip, b) => sut.validateManualPlan(p, t, b).map(i => i.code)
+
+test('cloning isolates nodes, warning lists and inspiration links from the published plan', () => {
+  const original = plan(), copy = sut.clonePlan(original)
+  copy.days[0].nodes[0].title = 'edit'; copy.days[0].nodes[0].inspirations[0].title = 'edit'; copy.warnings.push('new')
+  assert.equal(original.days[0].nodes[0].title, 'a'); assert.equal(original.days[0].nodes[0].inspirations[0].title, '来源'); assert.equal(original.warnings.length, 1)
+})
+
+test('invalid numeric input remains invalid instead of becoming a free activity', () => {
+  for (const text of ['', ' ', 'unknown', 'NaN']) assert.equal(Number.isNaN(sut.parseCostInput(text)), true)
+  assert.equal(sut.parseCostInput('0'), 0); assert.equal(sut.parseCostInput('12.50'), 12.5)
+  const original = plan(); original.days[0].nodes[0].estimated_cost = NaN
+  assert.equal(Number.isNaN(sut.clonePlan(original).days[0].nodes[0].estimated_cost), true)
+  assert.ok(codes(original).includes('negative_cost'))
+})
+
+test('new rest nodes have unique identities and do not claim a catalog match', () => {
+  const a = sut.makeNewNode('广州'), b = sut.makeNewNode('广州')
+  assert.notEqual(a.id, b.id); assert.equal(a.poi_id, null); assert.equal(a.type, 'rest'); assert.equal(a.estimated_cost, 0)
+})
+
+test('adding and deleting nodes leaves the published plan and its identity unchanged', () => {
+  const original = plan(), added = sut.addNode(original, 1, node('new'))
+  const removed = sut.removeNode(added, 'b')
+  assert.equal(original.days[0].nodes.length, 2); assert.deepEqual(removed.days[0].nodes.map(n => n.id), ['a', 'new'])
+  assert.equal(removed.id, original.id); assert.equal(removed.version, original.version)
+})
+
+test('duplicate node additions and stale target days cannot silently mutate a draft', () => {
+  const original = plan()
+  assert.throws(() => sut.addNode(original, 1, node('a')))
+  assert.throws(() => sut.addNode(original, 3))
+  assert.throws(() => sut.removeNode(original, 'missing'))
+  assert.equal(original.days[0].nodes.length, 2)
+})
+
+test('up/down reordering preserves node identity, metadata, fees and times', () => {
+  const original = plan(), moved = sut.moveNode(original, 'b', 1, 0)
+  assert.deepEqual(moved.days[0].nodes.map(n => n.id), ['b', 'a'])
+  assert.deepEqual(moved.days[0].nodes[0], original.days[0].nodes[1])
+  assert.deepEqual(original.days[0].nodes.map(n => n.id), ['a', 'b'])
+  assert.ok(codes(moved).includes('schedule_overlap'))
+})
+
+test('cross-day moves preserve dates and require the user to check chronology', () => {
+  const original = plan(), moved = sut.moveNode(original, 'b', 2, 1)
+  assert.deepEqual(moved.days.map(d => d.day), [1, 2]); assert.deepEqual(moved.days[0].nodes.map(n => n.id), ['a'])
+  assert.deepEqual(moved.days[1].nodes.map(n => n.id), ['c', 'b'])
+  assert.equal(moved.days[1].nodes[1].city, '广州'); assert.equal(moved.days[1].nodes[1].start_time, '12:00')
+})
+
+test('invalid move positions never corrupt or partially remove the original node', () => {
+  const original = plan()
+  for (const [id, day, index] of [['a', 9, 0], ['missing', 1, 0], ['a', 1, 2], ['a', 1, -1], ['a', 1, 0.5]]) assert.throws(() => sut.moveNode(original, id, day, index))
+  assert.deepEqual(original.days[0].nodes.map(n => n.id), ['a', 'b'])
+})
+
+test('a valid draft passes public checks without claiming to validate private member constraints', () => {
+  assert.deepEqual(sut.validateManualPlan(plan(), trip, plan()), [])
+})
+
+test('immutable plan identity, AI version and trip day count cannot change during manual edits', () => {
+  for (const change of [{ id: 'other' }, { trip_id: 'other' }, { version: 2 }]) assert.ok(codes({ ...plan(), ...change }, trip, plan()).includes('immutable_identity'))
+  const shortened = plan(); shortened.days.pop(); assert.ok(codes(shortened).includes('trip_days_mismatch'))
+  const reordered = plan(); reordered.days.reverse(); assert.ok(codes(reordered).includes('trip_days_mismatch'))
+})
+
+test('empty days, blank titles and duplicate node ids return actionable node-linked issues', () => {
+  const draft = plan(); draft.days[1].nodes = []; draft.days[0].nodes[1].id = 'a'; draft.days[0].nodes[0].title = ''
+  const issues = sut.validateManualPlan(draft, trip)
+  assert.ok(issues.some(i => i.code === 'empty_day'))
+  assert.ok(issues.some(i => i.code === 'duplicate_node_id' && i.node_id === 'a'))
+  assert.ok(issues.some(i => i.code === 'empty_node_title' && i.node_id === 'a'))
+})
+
+test('invalid clocks, reversed intervals and order conflicts are rejected', () => {
+  for (const change of [{ start_time: '24:00' }, { end_time: '10:00' }, { end_time: '09:59' }]) {
+    const draft = plan(); Object.assign(draft.days[0].nodes[0], change)
+    assert.ok(codes(draft).some(code => ['invalid_time_format', 'invalid_time_range'].includes(code)))
+  }
+  const draft = plan(); draft.days[0].nodes[1].start_time = '10:30'; assert.ok(codes(draft).includes('schedule_overlap'))
+})
+
+test('only the first/last day boundaries constrain local activity times', () => {
+  const draft = plan(); draft.days[0].nodes[0].start_time = '08:30'; draft.days[1].nodes[0].end_time = '19:00'
+  assert.equal(sut.validateManualPlan(draft, trip).filter(i => i.code === 'outside_trip_window').length, 2)
+  assert.equal(codes(plan()).includes('outside_trip_window'), false)
+})
+
+test('legacy trips without an end date retain the declared day count for the last-day boundary', () => {
+  const legacy = { ...trip, end_date: null, end_time: null }
+  assert.equal(codes(plan(), legacy).includes('outside_trip_window'), false)
+  const draft = plan(); draft.days[1].nodes[0].end_time = '23:59'
+  assert.equal(codes(draft, legacy).includes('outside_trip_window'), false)
+})
+
+test('cost checks reject negative, infinite and underestimated amounts while allowing zero', () => {
+  for (const value of [-1, Infinity, NaN]) { const draft = plan(); draft.estimated_cost_per_member = value; assert.ok(codes(draft).includes('invalid_total_cost')) }
+  const draft = plan(); draft.estimated_cost_per_member = 20; assert.ok(codes(draft).includes('underestimated_cost'))
+  assert.equal(sut.calculateNodeCostTotal(plan()), 30)
+  draft.days.forEach(d => d.nodes.forEach(n => n.estimated_cost = 0)); draft.estimated_cost_per_member = 0
+  assert.equal(codes(draft).some(c => c.includes('cost')), false)
+})
+
+test('city and node type checks reject arrangements outside the public trip specification', () => {
+  const draft = plan(); draft.days[0].city = '北京'; draft.days[0].nodes[0].city = '北京'; draft.days[0].nodes[0].type = 'unknown'
+  const result = codes(draft)
+  assert.ok(result.includes('day_city_outside_trip')); assert.ok(result.includes('city_outside_trip')); assert.ok(result.includes('invalid_node_type'))
+})
