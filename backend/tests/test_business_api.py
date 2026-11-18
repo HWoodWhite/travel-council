@@ -10,6 +10,8 @@ from app.main import app
 from app.repositories import sqlite_repository
 from app.schemas import Plan, PlanDay, TimelineNode
 from app.schemas.business import DecisionQuestion, RunRequest
+from app.schemas.plan import PlanTransfer, TransferOption
+from app.schemas.validation import ValidationFacts
 from app.services.business_service import BusinessError, business_service
 
 client = TestClient(app)
@@ -111,6 +113,87 @@ def plan_for(trip, headers):
 def feedback(trip, headers, plan, decision="accept", content=None):
     return client.post(f"/api/trips/{trip['id']}/feedback", headers=headers,
                        json={"plan_id": plan["id"], "decision": decision, "content": content})
+
+
+def transport_plan(context, gap=20, selected="transit"):
+    plan = TestPlanner().generate(context)
+    day = plan.days[0]
+    day.nodes.append(TimelineNode(
+        id="n2", type="poi", poi_id="park", city="广州", title="公园",
+        start_time=f"11:{gap:02d}", end_time="12:00", estimated_cost=20, description="游览"))
+    day.transfers = [PlanTransfer(
+        from_node_id="n1", to_node_id="n2", from_title="博物馆", to_title="公园",
+        departure_time="11:00", selected_mode=selected,
+        options=[TransferOption(mode="transit", duration_minutes=15,
+                                walking_minutes=5, reference_cost_per_member_cny=4)],
+    )]
+    plan.estimated_cost_per_member = 124 if selected else 120
+    return plan
+
+
+@pytest.mark.parametrize("repaired", [False, True])
+def test_transport_conflict_enters_repair_and_cannot_publish_unresolved(monkeypatch, provider, repaired):
+    monkeypatch.setattr(business_service, "facts_provider", lambda *_: ValidationFacts())
+    monkeypatch.setattr(provider, "generate", lambda ctx: transport_plan(ctx, gap=2, selected=None))
+    attempts = []
+
+    def repair(ctx, plan, issues):
+        assert any(i.code == "insufficient_transfer_time" and i.severity == "error" for i in issues)
+        attempts.append(ctx.target_version)
+        return transport_plan(ctx) if repaired else plan
+
+    monkeypatch.setattr(provider, "repair", repair)
+    trip, [(headers, _)] = room()
+    run = start(trip, headers)
+    assert run["status"] == ("completed" if repaired else "failed")
+    assert run["retry_count"] == (1 if repaired else 2)
+    assert attempts == ([1] if repaired else [1, 1])
+    detail = client.get(f"/api/trips/{trip['id']}", headers=headers).json()
+    assert detail["status"] == ("reviewing" if repaired else "collecting")
+    if repaired:
+        assert plan_for(trip, headers)["days"][0]["nodes"][1]["start_time"] == "11:20"
+    else:
+        assert client.get(f"/api/trips/{trip['id']}/plans", headers=headers).status_code == 404
+
+
+@pytest.mark.parametrize("total,error_code", [(200, None), (99, "underestimated_cost"), (600, "budget_exceeded")])
+def test_manual_transport_total_is_preserved_and_validated(monkeypatch, provider, total, error_code):
+    monkeypatch.setattr(business_service, "facts_provider", lambda *_: ValidationFacts())
+    monkeypatch.setattr(provider, "generate", transport_plan)
+    trip, [(headers, _)] = room()
+    assert start(trip, headers)["status"] == "completed"
+    base = f"/api/trips/{trip['id']}"
+    plan = plan_for(trip, headers)
+    assert feedback(trip, headers, plan).status_code == 200
+    preview = client.get(base + "/confirmation-preview", headers=headers).json()
+    assert client.post(base + "/confirm", headers=headers, json={
+        "plan_id": plan["id"], "acknowledged_warnings": True,
+        "warnings_token": preview["warnings_token"],
+    }).status_code == 200
+    plan["estimated_cost_per_member"] = total
+    # A client cannot remove trusted fares by deleting transfer evidence.
+    plan["days"][0]["transfers"] = []
+    response = client.put(base + "/plans/current", headers=headers, json={
+        "plan_id": plan["id"], "expected_manual_revision": 0, "plan": plan,
+    })
+    if error_code:
+        assert response.status_code == 422, response.text
+        assert any(i["code"] == error_code for i in response.json()["detail"]["issues"])
+        assert plan_for(trip, headers)["estimated_cost_per_member"] == 124
+        return
+    assert response.status_code == 200, response.text
+    saved = plan_for(trip, headers)
+    assert saved["estimated_cost_per_member"] == total
+    assert saved["transport_cost_per_member"] == 4
+    saved["days"][0]["nodes"][0]["end_time"] = "10:55"
+    for revision in (1, 2):
+        response = client.put(base + "/plans/current", headers=headers, json={
+            "plan_id": saved["id"], "expected_manual_revision": revision, "plan": saved,
+        })
+        assert response.status_code == 200, response.text
+        saved = plan_for(trip, headers)
+        assert saved["estimated_cost_per_member"] == total - 4
+        assert saved["transport_cost_per_member"] == 0
 
 
 def test_full_v1_v2_v3_confirm_and_manual_flow():

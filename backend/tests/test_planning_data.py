@@ -36,6 +36,57 @@ def poi(name="故宫博物院", identifier="amap:B00001", **kw):
                observed_at=NOW, details_observed_at=NOW, sources=[{"url": "https://example.com/public-evidence", "checked_on": NOW.date(), "note": "测试证据"}], **kw)
 
 
+@pytest.mark.parametrize("text,windows", [
+    ("09:00-17:00", [("09:00", "17:00")]),
+    ("9:00–12:00 14:00-17:00", [("09:00", "12:00"), ("14:00", "17:00")]),
+])
+def test_plain_provider_weekly_windows_are_usable(text, windows):
+    p = poi(opening_hours_text=text)
+    result = opening_for_date(p, NOW.date() + timedelta(days=1), today=NOW.date())
+    assert result.status == "known" and result.windows == windows
+    assert result.quality == "provider_reported"
+
+
+def test_provider_today_hours_override_weekly_only_for_the_observed_day():
+    p = poi(opening_hours_text="09:00-17:00", opening_hours_today_text="10:00-16:00")
+    today = NOW.date()
+    assert opening_for_date(p, today, today=today).windows == [("10:00", "16:00")]
+    assert opening_for_date(p, today + timedelta(days=1), today=today).windows == [("09:00", "17:00")]
+    p.opening_hours_text = None
+    assert opening_for_date(p, today + timedelta(days=1), today=today).status == "unknown"
+    # Yesterday's "today" value must never renew itself at midnight.
+    assert opening_for_date(p, today + timedelta(days=1), today=today + timedelta(days=1)).status == "unknown"
+
+
+@pytest.mark.parametrize("day,expected", [("2026-11-16", "known"), ("2026-11-17", "closed"),
+                                         ("2026-11-18", "known")])
+def test_provider_weekday_list_and_prefixed_last_entry(day, expected):
+    target = date.fromisoformat(day)
+    p = poi(opening_hours_text="周一, 周三至周日 09:00-18:00，最晚进入17:00；周二全天关闭")
+    p.details_observed_at = datetime.combine(target, datetime.min.time(), ZoneInfo("Asia/Shanghai"))
+    result = opening_for_date(p, target, today=target)
+    assert result.status == expected
+    if expected == "known":
+        assert result.windows == [("09:00", "18:00")] and result.last_entry == "17:00"
+
+
+def test_last_entry_only_uses_applicable_weekday_and_keeps_holiday_exception():
+    target = date(2026, 11, 18)
+    p = poi(opening_hours_text="周一09:00-18:00，17:00停止入场；周三09:00-17:00，最晚进入16:00")
+    p.details_observed_at = datetime(2026, 11, 18, tzinfo=ZoneInfo("Asia/Shanghai"))
+    assert opening_for_date(p, target, today=target).last_entry == "16:00"
+    p.opening_hours_text += "（法定节假日除外）"
+    result = opening_for_date(p, target, today=target)
+    assert result.status == "unknown" and result.exception_review_required
+
+
+@pytest.mark.parametrize("text,status", [("暂停营业", "closed"), ("临时开放09:00-17:00，以公告为准", "unknown"),
+                                       ("09:00-25:00", "unknown"), ("22:00-02:00", "unknown")])
+def test_today_hours_preserve_closures_exceptions_and_invalid_times(text, status):
+    p = poi(opening_hours_text="09:00-17:00", opening_hours_today_text=text)
+    assert opening_for_date(p, NOW.date(), today=NOW.date()).status == status
+
+
 def raw(name="故宫博物院", identifier="B00001", **kw):
     return {"id": identifier, "name": name, "cityname": "北京市", "pname": "北京市", "adname": "东城区",
             "address": "测试地址", "location": "116.397,39.917", "type": "科教文化服务;博物馆", "typecode": "140100", **kw}
@@ -76,6 +127,47 @@ def test_ambiguous_short_name_and_unrelated_company_are_not_resolved(repo):
     assert ambiguous.candidates[0].category != "other"
     missing = service.resolve(PlaceQuery(key="x", city="北京", query="智游不存在"), allow_online=True)
     assert missing.status == "not_found" and not missing.candidates
+
+
+def test_local_museum_requires_confirmation_of_attraction_instead_of_same_name_hotspot(repo):
+    from app.services.b_planning_provider import BPlanningProvider
+    local = Poi(id="local:chen", name="陈家祠", city="广州", category="museum",
+                address="中山七路", sources=poi().sources)
+    CatalogRepository(repo).import_catalog(CatalogImport(pois=[local]))
+    def handler(r):
+        records = [raw("陈家祠", "HOTSPOT", type="地名地址信息;热点地名", typecode="190700"),
+                   raw("陈家祠堂", "ATTRACTION", type="风景名胜;风景名胜", typecode="110000")]
+        for record in records:
+            record.update(cityname="广州市", pname="广东省", adname="荔湾区",
+                          address="中山七路恩龙里34号", location="113.245158,23.126692")
+        return httpx.Response(200, json={"status": "1", "pois": records})
+    service = PlanningDataService(repo, AmapCatalogClient("test", transport=httpx.MockTransport(handler)))
+    result = service.resolve(PlaceQuery(key="p0", query="陈家祠", city="广州", categories=["museum"],
+                                        selected_poi_id=local.id), allow_online=True)
+    assert result.status == "ambiguous" and result.selected is None
+    assert [p.id for p in result.candidates] == ["amap:ATTRACTION"]
+    assert service.catalog.get_poi(local.id).longitude is None
+    assert service.data.canonical_id("amap:ATTRACTION") == "amap:ATTRACTION"
+    assert service.catalog.get_poi("amap:HOTSPOT").provider_typecode == "190700"
+    questions = BPlanningProvider._questions(type("Bundle", (), {"places": [result]})())
+    assert questions[0].option_effects[0].replace_must_visit == {"陈家祠": "amap:ATTRACTION"}
+    assert "中山七路恩龙里34号" in questions[0].options[0]
+    # Explicitly selecting the actual attraction resolves it on the next call.
+    confirmed = service.resolve(PlaceQuery(key="p0", query="陈家祠堂", city="广州", categories=["attraction"],
+                                           selected_poi_id="amap:ATTRACTION"), allow_online=True)
+    assert confirmed.status == "resolved" and confirmed.selected.name == "陈家祠堂"
+
+
+def test_provider_classification_survives_official_catalog_refresh(repo):
+    catalog = CatalogRepository(repo)
+    observed = poi(provider_typecode="140100", opening_hours_today_text="09:00-17:00").model_copy(update={"id": "mct:1"})
+    catalog.import_catalog(CatalogImport(pois=[observed]))
+    imported = observed.model_copy(update={"provider": "mct", "provider_id": None,
+                                           "provider_typecode": None, "opening_hours_today_text": None})
+    catalog.import_catalog(CatalogImport(pois=[imported]), preserve_enrichment=True)
+    refreshed = catalog.get_poi(observed.id)
+    assert refreshed.provider_typecode == "140100"
+    assert refreshed.opening_hours_today_text == "09:00-17:00"
 
 
 def test_name_only_duplicate_requires_review_and_alias_is_explicit(repo):

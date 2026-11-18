@@ -31,7 +31,24 @@ VISITOR_FACILITY = re.compile(
 
 
 def is_sightseeing_candidate(poi):
-    return poi.category in SIGHTSEEING_CATEGORIES and not VISITOR_FACILITY.search(poi.name)
+    return (poi.category in SIGHTSEEING_CATEGORIES
+            and not str(getattr(poi, "provider_typecode", None) or "").startswith("19")
+            and not VISITOR_FACILITY.search(poi.name))
+
+
+def is_required_visit_candidate(poi):
+    """A name/address result is not evidence of a visitable attraction.
+
+    Old AMap 'other' rows have lost the original classification; require a
+    refreshed classified record instead of silently reusing an exact name.
+    Reviewed local 'other' entries (e.g. libraries) remain supported.
+    """
+    code = getattr(poi, "provider_typecode", None) or ""
+    if code.startswith("19") or poi.category in {"hotel", "transport"}:
+        return False
+    if poi.category == "other" and getattr(poi, "provider", None) == "amap" and not code:
+        return False
+    return poi.category not in SIGHTSEEING_CATEGORIES or is_sightseeing_candidate(poi)
 
 
 class PlanningDataService:
@@ -59,7 +76,8 @@ class PlanningDataService:
             if result.city != query.city or not self._has_map_coordinates(result):
                 continue
             mapped = self._canonical_poi(result)
-            if mapped.category in query.categories or matching_identity(selected, mapped):
+            compatible_visit = selected.category in SIGHTSEEING_CATEGORIES and is_sightseeing_candidate(mapped)
+            if mapped.category in query.categories or compatible_visit or matching_identity(selected, mapped):
                 suggestions[mapped.id] = mapped
         matches = [p for p in suggestions.values() if p.provider == "amap" and p.provider_id and matching_identity(selected, p)
                    and self.data.canonical_id("amap:" + p.provider_id) in {selected.id, "amap:" + p.provider_id}]

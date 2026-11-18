@@ -88,7 +88,7 @@ class MapDataService:
 
     def search(self, city, keyword, *, max_pages=1, refresh=False):
         from ..schemas.catalog import Poi
-        key = self.data.request_hash({"kind": "search-v2", "city": city, "keyword": keyword, "max_pages": max_pages})
+        key = self.data.request_hash({"kind": "search-v3", "city": city, "keyword": keyword, "max_pages": max_pages})
         cached = self.data.cache_get(key) if not refresh else None
         if cached is not None:
             return [Poi.model_validate(p) for p in cached]
@@ -106,7 +106,7 @@ class MapDataService:
             raise MapDataError("周边查询需要已确认的GCJ-02地点", code="invalid_input")
         if category not in CITY_QUERIES or not 1 <= radius <= 5000:
             raise MapDataError("周边类别或半径无效", code="invalid_input")
-        key = self.data.request_hash({"kind": "nearby-v2", "location": [origin.longitude, origin.latitude], "category": category, "radius": radius})
+        key = self.data.request_hash({"kind": "nearby-v3", "location": [origin.longitude, origin.latitude], "category": category, "radius": radius})
         cached = self.data.cache_get(key)
         if cached is not None:
             pois, scope = [Poi.model_validate(p) for p in cached], "provider_cached"
@@ -163,7 +163,7 @@ class MapDataService:
         if linked != provider_id and linked != existing.id:
             raise MapDataError("该地图ID已关联其他地点，请先人工复核；未覆盖当前地点", code="invalid_selection")
         from ..schemas.catalog import Poi
-        key = self.data.request_hash({"kind": "details-v2", "id": provider_id})
+        key = self.data.request_hash({"kind": "details-v4", "id": provider_id})
         cached = self.data.cache_get(key)
         details = Poi.model_validate(cached) if cached else self._client().details(amap_id)
         if not cached:
@@ -177,12 +177,12 @@ class MapDataService:
         if match_basis and not matching_identity(existing, details):
             raise MapDataError("地点详情与候选身份不一致，请重新核对；未补全或建立关联", code="invalid_selection")
         changes = {field: getattr(details, field) for field in (
-            "address", "longitude", "latitude", "coordinate_system", "provider", "provider_id", "adcode", "district", "opening_hours_text",
+            "address", "longitude", "latitude", "coordinate_system", "provider", "provider_id", "provider_typecode", "adcode", "district", "opening_hours_text",
             "observed_at", "details_observed_at", "parent_poi_id", "entrance_location", "exit_location"
         ) if getattr(details, field) is not None}
         changes["aliases"] = list(dict.fromkeys(existing.aliases + details.aliases))
         # Missing fields in a new detail response must not renew old observations.
-        for field in ("opening_hours_text", "entrance_location", "exit_location", "parent_poi_id"):
+        for field in ("opening_hours_text", "opening_hours_today_text", "entrance_location", "exit_location", "parent_poi_id"):
             changes[field] = getattr(details, field)
         for field in ("reference_cost_cny", "reference_cost_observed_at", "reference_cost_source"):
             changes[field] = getattr(details, field)

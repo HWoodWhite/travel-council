@@ -122,10 +122,23 @@ def _rank(option, gap, remaining_cost, remaining_walk):
     return (
         remaining_walk is not None and walk is not None and walk > remaining_walk,
         remaining_cost is not None and cost is not None and cost > remaining_cost,
-        max(0, duration - gap),
         0 if option.mode == "walking" and duration <= 20 else 1 if option.mode == "transit" else 2 if option.mode == "driving" else 3,
+        max(0, duration - gap),
         duration,
     )
+
+
+def same_site(a, b):
+    """Use explicit provider relationships, never a shared name/proximity alone."""
+    if a is None or b is None or a.city != b.city:
+        return False
+    def identities(p):
+        values = {p.id}
+        if getattr(p, "provider", None) == "amap" and getattr(p, "provider_id", None):
+            values.add("amap:" + p.provider_id.removeprefix("amap:"))
+        return values
+    left, right = getattr(a, "parent_poi_id", None), getattr(b, "parent_poi_id", None)
+    return bool(left in identities(b) or right in identities(a) or (left and left == right))
 
 
 def _plan_transfers(context, plan, catalog, supply, constraints):
@@ -174,6 +187,14 @@ def _plan_transfers(context, plan, catalog, supply, constraints):
             gap = arrival - departure
             available = sorted((o for o in options if o.duration_minutes is not None),
                                key=lambda o: _rank(o, gap, remaining_cost, remaining_walk))
+            internal = same_site(*endpoints)
+            if internal:
+                # Roads to a scenic area's entrances do not prove that its
+                # internal exhibition can be reached by taxi/public transit.
+                available = [o for o in available if o.mode == "walking"]
+                summary.options = [o for o in options if o.mode == "walking"]
+                for option in summary.options:
+                    option.note = "同一场所内移动，仅比较步行；园内通道和无障碍条件仍需确认"
             for option in available:
                 if remaining_walk is not None and option.walking_minutes is not None and option.walking_minutes > remaining_walk:
                     continue
@@ -195,7 +216,8 @@ def _plan_transfers(context, plan, catalog, supply, constraints):
                 break
             if not summary.selected_mode:
                 summary.requires_review = True
-                reason = "未获得可用路线" if not available else "在营业时间、步行上限或结束时间内无法自动排入现有方案"
+                reason = ("园内步行路线未取得或不能满足时间/步行限制，请调整安排或确认园内接驳"
+                          if internal else "未获得可用路线" if not available else "在营业时间、步行上限或结束时间内无法自动排入现有方案")
                 reasons = list(dict.fromkeys(o.note for o in options if o.duration_minutes is None and o.note))
                 details = ("（" + "；".join(reasons) + "）") if not available and reasons else ""
                 plan.warnings.append(f"{ROUTE_NOTICE}{label}{reason}{details}，交通待核实。")
@@ -208,6 +230,27 @@ def add_logistics(context, plan, catalog, supply, constraints, online):
     for day in plan.days:
         day.transfers = []
     if online:
+        # Models sometimes insert "前往某景点" as an unpriced transport node.
+        # For local travel, its time gap already reserves the journey; query the
+        # actual places and represent the route once in transfers. Keep paid,
+        # identified and cross-city transport nodes rather than erase bookings.
+        for day in plan.days:
+            retained = []
+            for index, node in enumerate(day.nodes):
+                if node.type != "intercity_transport" or node.poi_id or node.estimated_cost != 0:
+                    retained.append(node)
+                    continue
+                left = next((n for n in reversed(day.nodes[:index]) if n.type in {"poi", "meal"}), None)
+                right = next((n for n in day.nodes[index + 1:] if n.type in {"poi", "meal"}), None)
+                if left is None or right is None or not left.city == node.city == right.city:
+                    retained.append(node)
+                    continue
+                clocks = [minutes(left.end_time), minutes(node.start_time),
+                          minutes(node.end_time), minutes(right.start_time)]
+                placeholder = all(t is not None for t in clocks) and clocks == sorted(clocks)
+                if not placeholder:
+                    retained.append(node)
+            day.nodes = retained
         _plan_transfers(context, plan, catalog, supply, constraints)
     return plan
 
@@ -228,5 +271,9 @@ def preserve_manual_logistics(current, updated):
         updated.warnings = [w for w in updated.warnings if not w.startswith(ROUTE_NOTICE)]
         updated.warnings.append(f"{ROUTE_NOTICE}人工修改涉及的路段与参考费用待核实，原路段费用已从小计移除。")
     if any(day.transfers for day in current.days):
-        updated.estimated_cost_per_member = round(sum(n.estimated_cost for d in updated.days for n in d.nodes)
+        # The submitted total can include personal estimates outside the nodes.
+        # Only remove invalidated server-side fares; do not replace that total
+        # with the known subtotal or silently hide an over-budget manual edit.
+        updated.estimated_cost_per_member = round(updated.estimated_cost_per_member
+                                                 - current.transport_cost_per_member
                                                  + updated.transport_cost_per_member, 2)

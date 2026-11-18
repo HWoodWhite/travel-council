@@ -31,6 +31,8 @@ class CatalogService:
                         facts.node_ticket_cny[node.id] = poi.ticket_cny
                     rule = poi.opening
                     assessment = opening_for_date(poi, actual_day, today=today)
+                    if assessment.status == "unknown":
+                        facts.node_opening_notes[node.id] = assessment.reason
                     if assessment.status in {"known", "closed"}:
                         # C's current PlaceFacts accepts windows only; last-entry
                         # and quality remain available in A's explicit bundle.

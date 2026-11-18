@@ -81,7 +81,10 @@ class Poi(CatalogModel):
     adcode: str | None = None
     provider: str | None = None
     provider_id: str | None = None
+    provider_typecode: str | None = None
     opening_hours_text: str | None = None
+    # Provider's "today" field is valid only on details_observed_at's local date.
+    opening_hours_today_text: str | None = None
     observed_at: datetime | None = None
     details_observed_at: datetime | None = None
     aliases: list[str] = Field(default_factory=list)

@@ -24,7 +24,8 @@ import logging
 import os
 import re
 from dataclasses import replace
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 from math import hypot
 from typing import Any
 
@@ -37,7 +38,7 @@ from ..schemas.catalog import Poi, normalize_city
 from ..schemas.plan import without_lodging_summary
 from ..schemas.planning_data import DataIssue, PlanningDataBundle, PlanningDataRequest, PlaceQuery
 from .b_llm_client import DeepSeekClient, PlannerError
-from .planning_data_service import PlanningDataService, SIGHTSEEING_CATEGORIES, normalized_name
+from .planning_data_service import PlanningDataService, SIGHTSEEING_CATEGORIES, normalized_name, is_required_visit_candidate
 from .planning_port import PlanningInput
 from .decision_constraints import effective_preferences
 from .opening_service import opening_for_date
@@ -94,13 +95,17 @@ SYSTEM_PROMPT = (
     "description、summary、主题与提醒内禁止写‘按0计’或声称免费、给出金额、判断未超预算，费用由系统显示。"
     "按旅行起始日期计算每个 day 的日期，遵守地点 opening_by_date。某日 closed 时改排其他可用日期；"
     "known 时活动必须落在营业窗口内，并在停止入场前开始。unknown 时明确待核实。"
+    "opening_source_text 只供说明来源；不得把含假日例外或未能解析的原文自行变成已核实的日期规则。"
     "相邻地点之间预留合理交通时间，交通耗时由服务端查询；不要编造具体分钟数。"
+    "同城地点之间的移动用节点之间的时间间隔表示，不要另建‘前往某地’节点；intercity_transport 仅用于跨城交通。"
     "规划范围为各日的游览、用餐、休息和交通。请勿安排住宿或选择酒店。"
     "每个节点的 city 必须与该节点 poi_id 在目录中的城市一致；无 poi_id 的节点城市只能是行程城市之一。"
     "给定地点中 id=null 的条目是用户指定但未核实的地点，必须按原名称和给定城市保留，"
     "poi_id=null，不得伪造地点ID、地址、票价、营业时间或声称该安排可实际执行。"
     "用餐节点（type=meal）应优先使用给定地点中 category=meal 的餐馆（用其 id 与名称），"
     "其 reference_cost_cny 是有来源的参考人均消费、不代表确定账单；ticket_cny 不用于餐饮。"
+    "餐馆类别、名称和参考人均不能证明它提供素食、清真或符合过敏限制。"
+    "未提供饮食核实证据时，只能列为待确认的餐饮候选，不得声称已满足成员饮食要求或编造具体菜品。"
     "budget_per_member 是本次允许的已计入人均费用上限。请逐项按餐馆 reference_cost_cny 和景点 ticket_cny 加总校验，"
     "为交通待估留余量；不能自行把候选餐馆的参考金额写低来通过预算。优先改用同区域更经济的餐馆。"
     "near_place_ids 是直线邻近的景点。优先选择与当天相邻景点匹配的餐馆，避免单为用餐跨区。"
@@ -108,6 +113,7 @@ SYSTEM_PROMPT = (
     "根据 daily_visit_capacity 的可用时间和建议站数取舍；regions 区分必去、推荐景点和附近餐馆。"
     "同一天优先在同一游览区域活动；尤其午餐优先使用所在区域的候选。没有当地餐馆时请留餐厅待选，勿跨远距离凑餐。"
     "整趟旅行同一景点只安排一次；没有足够合适的候选时留出自由活动时间。"
+    "parent_poi_id 表示所属场所；同一景区及园内展览应作为连续园内游览安排，勿当成跨区独立景点凑站数，也勿安排打车。"
     "没有可用餐馆时 title 用「餐厅待选」或「用餐自由安排」，"
     "poi_id=null 且 estimated_cost=0。"
 )
@@ -446,14 +452,15 @@ class BPlanningProvider:
                     break
                 explicit = self.catalog.get_poi(term)
                 hits = ([explicit] if explicit is not None and normalize_city(explicit.city or "") == city
-                        else self.catalog.list_pois(city, keyword=term, limit=8))
+                        else self.catalog.list_pois(city, keyword=term, limit=200))
                 candidates = [p for p in hits
-                              if p.id not in excluded and p.id not in used_ids]
+                              if p.id not in excluded and p.id not in used_ids and is_required_visit_candidate(p)]
                 if not candidates:
                     # Query missing required places too. No directory hit is not
                     # proof of nonexistence and must never erase a user's need.
-                    known_in_trip = (explicit is not None or any(
-                        self.catalog.list_pois(other, keyword=term, limit=1) for other in cities))
+                    known_in_trip = (explicit is not None and is_required_visit_candidate(explicit) or any(
+                        any(is_required_visit_candidate(p) for p in self.catalog.list_pois(other, keyword=term, limit=200))
+                        for other in cities))
                     required_city = assigned.get(term) or (cities[0] if len(cities) == 1 else None)
                     if not known_in_trip and required_city == city:
                         add(city, term)
@@ -578,7 +585,91 @@ class BPlanningProvider:
                 if p.status in {"not_found", "unavailable"} and p.query in required]
 
     def _check_transfers(self, context: PlanningInput, plan: Plan, request: PlanningDataRequest) -> Plan:
+        if request.allow_online:
+            self._refresh_selected_details(context, plan)
         return add_logistics(context, plan, self.catalog, self._supply, self._constraints(context), request.allow_online)
+
+    def _refresh_selected_details(self, context, plan):
+        """Only enrich final stops, with a separate bounded acquisition budget.
+
+        Candidate searches are not detail checks. Details persist through A and
+        C's normal facts adapter validates known closures/hours before publishing.
+        """
+        now = datetime.now(ZoneInfo("Asia/Shanghai"))
+        first = date.fromisoformat(context.trip.start_date)
+        selected, seen = [], set()
+        for day in plan.days:
+            for node in day.nodes:
+                if not node.poi_id or node.poi_id in seen or node.type not in {"poi", "meal"}:
+                    continue
+                seen.add(node.poi_id)
+                poi = self.catalog.get_poi(node.poi_id)
+                if not isinstance(poi, Poi) or poi.provider != "amap" or not poi.provider_id:
+                    continue
+                stamp = poi.details_observed_at
+                if stamp and 0 <= (now - stamp).total_seconds() <= 86400:
+                    continue
+                selected.append((node, poi, first + timedelta(days=day.day - 1)))
+        # Prefer meals: initial supply already checks required sightseeing stops.
+        selected.sort(key=lambda item: item[0].type != "meal")
+        for node, _, _ in selected[8:]:
+            plan.warnings.append(f"待核实｜查询未完成｜「{node.title}」本轮详情查询达到上限，营业和其他资料仍需确认")
+        selected = selected[:8]
+        if not selected:
+            return
+        request = PlanningDataRequest(visit_date=first, revision=3, allow_online=True, max_requests=8,
+            places=[PlaceQuery(key=f"detail{i}", city=p.city, query=p.name, selected_poi_id=p.id,
+                               categories=[p.category], required_fields=[], visit_date=day, enrich_details=True)
+                    for i, (_, p, day) in enumerate(selected)])
+        try:
+            bundle = self._supply(context, request)
+        except (PlannerError, ValueError):
+            for node, _, _ in selected:
+                plan.warnings.append(f"待核实｜查询未完成｜「{node.title}」详情补查未成功，请重试或另行确认")
+            return
+        for issue in bundle.issues:
+            if issue.code in SERVICE_ERROR_CODES or issue.code == "missing_key":
+                title = next((p.query for p in request.places if p.key == issue.place_key), "选中地点")
+                plan.warnings.append(f"待核实｜查询未完成｜「{title}」详情查询失败，不能据此判断信息不存在")
+        plan.warnings.extend(self._warnings(bundle, {p.id for _, p, _ in selected}))
+        by_id = {p.selected.id: p.selected for p in bundle.places if p.selected is not None}
+        for day in plan.days:
+            for node in day.nodes:
+                poi = by_id.get(node.poi_id)
+                if poi is None:
+                    continue
+                assessed = opening_for_date(poi, first + timedelta(days=day.day - 1))
+                if assessed.status == "known":
+                    clauses = re.split(r"(?<=[，。；\n])", node.description)
+                    node.description = "".join(c for c in clauses if not (
+                        re.search("营业|开放", c) and re.search("待核实|未核实|未知", c)))
+                    hours = "、".join(a + "–" + b for a, b in assessed.windows)
+                    note = f"营业参考：{hours}"
+                    if assessed.last_entry:
+                        note += f"；最晚入场 {assessed.last_entry}"
+                    node.description += "\n" + note + "（按本次出行日期解析；供应商资料，非实时保证）。"
+                elif assessed.status == "unknown":
+                    node.description += "\n营业资料待确认：" + assessed.reason
+                if node.type != "meal":
+                    continue
+                # Refresh reference cost too; a disappeared price stays unknown.
+                price = poi.reference_cost_cny
+                node.estimated_cost = float(price) if price is not None else 0.0
+                node.cost_status = "estimated" if price is not None else "unknown"
+                lines = [line for line in node.description.splitlines() if not line.startswith("参考人均约 ")]
+                if price is not None:
+                    lines.append(_meal_reference_note(self._poi_entry(poi)))
+                node.description = "\n".join(lines)
+        # Rebuild aggregate price notes after refreshing so old search quotes
+        # cannot contradict the final detail response. C recalculates warnings.
+        plan.warnings = [w for w in plan.warnings if not (w.startswith("供数提示｜用餐参考人均：")
+                                                         or w.startswith(f"{UNVERIFIED_PREFIX}费用待核实"))]
+        unknown = sum(n.cost_status == "unknown" for d in plan.days for n in d.nodes)
+        if unknown:
+            plan.warnings.append(f"{UNVERIFIED_PREFIX}费用待核实，未计入当前合计：{unknown} 项安排。预算结论待核实。")
+        meals = [n for d in plan.days for n in d.nodes if n.type == "meal" and n.cost_status == "estimated"]
+        if meals:
+            plan.warnings.append("供数提示｜用餐参考人均：" + "、".join(f"{n.title} 约 {n.estimated_cost:g} 元/人" for n in meals) + "（参考数据，非确定账单）")
 
     def _fit_meal_budget(self, context, plan, allowed, transport_reserve=0):
         constraints = self._constraints(context)
@@ -631,6 +722,8 @@ class BPlanningProvider:
                 label = poi.name
                 if getattr(poi, "district", None):
                     label = f"{label}（{poi.district}）"
+                if getattr(poi, "address", None):
+                    label += f" · {poi.address}"
                 options.append(f"{label[:100]}{OPTION_ID_MARK.format(poi.id)}")
             if options:
                 questions.append(DecisionQuestion(
@@ -700,12 +793,13 @@ class BPlanningProvider:
         return questions
 
     @staticmethod
-    def _warnings(bundle: PlanningDataBundle) -> list[str]:
+    def _warnings(bundle: PlanningDataBundle, used_poi_ids: set[str] | None = None) -> list[str]:
         # Hard blockers are handled by generate(); only draft/prompt items
         # reach the plan. Verified-missing facts keep the shared prefix so C/D
         # can render them on the confirmation page.
         ordered = sorted(bundle.issues, key=lambda item: not item.blocking)
         result, seen = [], set()
+        places = {place.key: place for place in bundle.places}
         for issue in ordered:
             if issue.code in HARD_BLOCK_CODES or issue.code in SERVICE_ERROR_CODES:
                 continue
@@ -714,12 +808,34 @@ class BPlanningProvider:
                 message = "该路段费用待核实，未计入当前合计"
             else:
                 message = issue.message
+            if issue.code == "missing_field" and message == "缺少可靠数据，未填写0或由模型推断":
+                label = {"coordinates": "地点坐标", "ticket": "门票价格",
+                         "reference_cost": "餐饮参考人均", "walking": "地点内部步行耗时",
+                         "indoor_walking": "地点内部步行耗时", "suggested_minutes": "建议游玩时长",
+                         "dietary": "饮食供应", "accessibility": "无障碍条件", "reservation": "预约要求"}.get(getattr(issue, "field", None))
+                if label:
+                    message = f"{label}缺少可靠数据，仍待核实"
+            place = places.get(issue.place_key)
+            if place is not None:
+                # Candidate collection is broader than the final itinerary.
+                # Do not show a discarded candidate's missing facts as a trip problem.
+                identities = {p.id for p in [place.selected, *place.candidates] if p is not None}
+                if used_poi_ids is not None and identities and not identities.intersection(used_poi_ids):
+                    continue
+                message = f"「{place.query}」{message}"
             prefix = UNVERIFIED_PREFIX if issue.code in DRAFT_CODES else "供数提示｜"
+            if issue.code == "missing_field":
+                assessment = getattr(place, "opening", None) if place else None
+                has_source = bool(place and place.selected and (
+                    getattr(place.selected, "opening_hours_text", None) or getattr(place.selected, "opening_hours_today_text", None)))
+                category = ("已有资料待确认" if getattr(issue, "field", None) == "opening" and (has_source or (assessment and assessment.exception_review_required))
+                            else "信息缺失")
+                prefix += category + "｜"
             text = f"{prefix}{message}"
             if text not in seen:
                 seen.add(text)
                 result.append(text)
-        return result[:20]
+        return result
 
     @staticmethod
     def _poi_entry(poi) -> dict:
@@ -730,7 +846,13 @@ class BPlanningProvider:
             "name": poi.name,
             "city": poi.city,
             "category": poi.category,
+            "provider_typecode": getattr(poi, "provider_typecode", None),
+            "parent_poi_id": getattr(poi, "parent_poi_id", None),
             "address": getattr(poi, "address", None),
+            "opening_source_text": getattr(poi, "opening_hours_text", None),
+            "opening_today_source_text": getattr(poi, "opening_hours_today_text", None),
+            "details_observed_at": (poi.details_observed_at.isoformat()
+                                    if getattr(poi, "details_observed_at", None) else None),
             "ticket_cny": getattr(poi, "ticket_cny", None) if poi.category != "meal" else None,
             "reference_cost_cny": getattr(poi, "reference_cost_cny", None) if poi.category == "meal" else None,
             "reference_cost_observed_at": stamp.isoformat() if stamp else None,
@@ -753,14 +875,17 @@ class BPlanningProvider:
                             and hypot((p.longitude - poi.longitude) * 100_000, (p.latitude - poi.latitude) * 111_000) <= 1800]
                     entries.append(entry)
         start = date.fromisoformat(context.trip.start_date)
-        by_id = {p.id: p for p in pois}
+        by_id = {p.id: p for place in bundle.places for p in (place.candidates or [])}
+        by_id.update({p.id: p for p in pois})
         for entry in entries:
             poi = by_id.get(entry["id"])
             if isinstance(poi, Poi):
                 assessments = [opening_for_date(poi, start + timedelta(days=offset))
                                for offset in range(context.trip.days)]
                 entry["opening_by_date"] = {item.visit_date.isoformat():
-                    {"status": item.status, "windows": item.windows, "last_entry": item.last_entry}
+                    {"status": item.status, "windows": item.windows, "last_entry": item.last_entry,
+                     "quality": item.quality, "reason": item.reason,
+                     "exception_review_required": item.exception_review_required}
                     for item in assessments}
         return {
             "trip": self._trip_brief(context),
@@ -850,6 +975,10 @@ class BPlanningProvider:
                 # or the POI ID. Use the catalog name/city instead of a
                 # paraphrase, so the model cannot relabel a place's city.
                 meta = allowed[poi_id]
+                if node.get("type") == "poi" and (
+                        str(meta.get("provider_typecode") or "").startswith("19")
+                        or meta.get("category") in {"transport", "hotel"}):
+                    raise PlannerError("模型把地址、交通设施或住宿地点当成游览景点，请重新选择景点实体")
                 node["title"] = meta["name"]
                 node["city"] = meta["city"]
                 if meta.get("category") == "meal":
@@ -875,6 +1004,33 @@ class BPlanningProvider:
                 else:
                     node["estimated_cost"] = float(ticket)
                     node["cost_status"] = "verified"
+
+        # Catalog POIs have no verified menu/allergen evidence. Do not let the
+        # model's prose turn an ordinary restaurant into a verified diet match.
+        dietary = list(dict.fromkeys(x for p in context.preferences if p.submitted
+                       for x in [*p.dietary_restrictions, p.dietary_note]
+                       if x and x != "无特殊要求"))
+        if dietary:
+            diet_note = "饮食要求（" + "、".join(dietary) + "）尚未核实，请向餐馆确认后再决定是否用餐。"
+            has_meals = False
+            for day in data["days"]:
+                for node in day["nodes"]:
+                    if node.get("type") != "meal":
+                        continue
+                    has_meals = True
+                    meta = allowed.get(node.get("poi_id"), {})
+                    parts = ["餐饮候选；" + diet_note]
+                    if meta.get("address"):
+                        parts.append("地址：" + meta["address"])
+                    if meta.get("reference_cost_cny") is not None:
+                        parts.append(_meal_reference_note(meta))
+                    node["description"] = "\n".join(parts)
+            if has_meals:
+                # Apply the same boundary to the visible summary, not just nodes.
+                diet_terms = [*dietary, "素食", "素菜", "清真", "过敏", "不辣", "不吃辣", "饮食"]
+                clauses = re.split(r"(?<=[，。；！？\n,;])", data.get("summary") or "")
+                summary = "".join(c for c in clauses if not any(term in c for term in diet_terms))
+                data["summary"] = summary.rstrip(" \n，,；;") + " 餐馆仅为候选，饮食要求尚未核实。"
 
         total = round(sum(float(n.get("estimated_cost") or 0)
                           for d in data["days"] for n in d["nodes"]), 2)
@@ -981,7 +1137,7 @@ class BPlanningProvider:
             for poi in list(place.candidates or []):
                 if poi.category == "meal" and poi.id not in allowed:
                     allowed[poi.id] = self._poi_entry(poi)
-        warnings = self._warnings(bundle)
+        warnings = []  # Supply warnings are scoped to the final chosen places below.
         try:
             plan = self._finalize(context, raw, allowed, warnings, pending)
         except PlannerError as error:
@@ -993,6 +1149,8 @@ class BPlanningProvider:
             revised = self.planner.repair(spec, raw, [{"code": "invalid_model_output", "message": str(error)}])
             plan = self._finalize(context, revised, allowed, warnings, pending)
         self._fit_meal_budget(context, plan, allowed)
+        plan.warnings = list(dict.fromkeys(plan.warnings + self._warnings(
+            bundle, {node.poi_id for day in plan.days for node in day.nodes if node.poi_id})))
         return self._check_transfers(context, plan, request)
 
     def repair(self, context: PlanningInput, plan: Plan, issues):

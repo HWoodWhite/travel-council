@@ -56,9 +56,20 @@
         </view>
       </view>
       <view v-if="activePlan.warnings.length" class="warnings">
-        <text class="warnings-title">待核实与提醒（{{ activePlan.warnings.length }}）</text>
-        <text class="warnings-description">以下事项仍需核实，行程已发布不表示这些条件已确认。</text>
-        <view v-for="(warning,index) in activePlan.warnings" :key="`${index}-${warning}`" class="warning"><text>{{ index + 1 }}. {{ warning }}</text></view>
+        <text class="warnings-title">待核实与提醒（{{ warningGroups.length }} 类）</text>
+        <text class="warnings-description">按问题汇总，展开可查看涉及的地点、路段和全部来源说明。已知冲突需先调整，接受提醒不代表资料已核实。</text>
+        <view v-for="group in warningGroups" :key="group.id" class="warning" :class="{ 'needs-action': group.requiresAction }">
+          <text>{{ group.requiresAction ? '需先处理 · ' : '' }}{{ group.title }} · {{ group.items.length }} 项</text>
+          <text class="warnings-description">{{ group.summary }}</text>
+          <button class="warning-toggle" @click="toggleWarningGroup(group.id)">{{ expandedWarningGroups.includes(group.id) ? '收起详情' : '展开详情' }}</button>
+          <view v-if="expandedWarningGroups.includes(group.id)">
+            <view v-for="item in group.items" :key="item.id" class="warning-item">
+              <text class="warning-detail">{{ item.subject }} · {{ item.label }}</text>
+              <text class="warnings-description">{{ item.action }}</text>
+              <text v-for="detail in item.details" :key="detail" class="warning-detail">· {{ detail }}</text>
+            </view>
+          </view>
+        </view>
       </view>
       <view v-if="displayedConfirmation" class="feedback-card confirmation-record">
         <view class="feedback-head"><text>此版行程已确认</text><text class="feedback-badge">{{ displayedConfirmation.confirmation.direct_lock ? '发起人直接锁定' : '全员接受后确认' }}</text></view>
@@ -167,6 +178,7 @@ import { usePlanConfirmation } from '../../composables/usePlanConfirmation'
 import { validateVersionOverview, getSelectedVersionEntry, getConfirmationSummary } from '../../services/plan-history'
 import type { Plan, TravelMode } from '../../types/plan'
 import { isUnverifiedLocation, nodeCostText } from '../../services/plan-cost'
+import { groupPlanWarnings } from '../../services/plan-warnings'
 import type { Trip } from '../../types/trip'
 import type { FeedbackDecision } from '../../types/feedback'
 import type { ConfirmationPreview, RunRequest, VersionOverview } from '../../types/business'
@@ -174,6 +186,14 @@ import type { ConfirmationPreview, RunRequest, VersionOverview } from '../../typ
 const travelModeLabels: Record<TravelMode, string> = { walking: '步行', transit: '公交地铁', driving: '驾车（打车参考）' }
 
 const activePlan = ref<Plan | null>(null)
+const warningGroups = computed(() => groupPlanWarnings(activePlan.value?.warnings ?? []))
+const expandedWarningGroups = ref<string[]>([])
+function toggleWarningGroup(id: string) {
+  expandedWarningGroups.value = expandedWarningGroups.value.includes(id)
+    ? expandedWarningGroups.value.filter(value => value !== id)
+    : [...expandedWarningGroups.value, id]
+}
+watch(() => activePlan.value, () => { expandedWarningGroups.value = [] })
 const currentPlan = ref<Plan | null>(null)
 const currentManualRevision = ref(0)
 const versionOverview = ref<VersionOverview | null>(null)
@@ -671,6 +691,8 @@ onUnload(stopRefreshing)
 </script>
 
 <style scoped>
+.warning-toggle { margin: 12rpx 0; padding: 0 20rpx; width: fit-content; font-size: 23rpx; color: #695021; background: #f0e6cb; border-radius: 14rpx; }
+.warning-detail { display: block; margin-top: 14rpx; line-height: 1.7; }
 .travel-options { margin-top: 18rpx; padding: 18rpx; background: #f2f7ef; border-radius: 18rpx; }
 .route-list { margin: 24rpx 0; }
 .travel-heading, .route-title, .travel-option { display: block; }
@@ -687,4 +709,9 @@ onUnload(stopRefreshing)
 .page{min-height:100vh;padding:28rpx 32rpx 70rpx;background:linear-gradient(180deg,#eef8e9,#fbfdf9)}.state{padding:100rpx 30rpx;text-align:center;color:#6d786f}.error{color:#b75f52}.summary{background:linear-gradient(135deg,#d7efcd,#eff8e9);border-radius:46rpx;padding:34rpx}.recommend{display:inline-flex;padding:9rpx 15rpx;border-radius:99rpx;background:#35a867;color:white;font-size:19rpx}.plan-name{display:block;font-size:40rpx;font-weight:800;margin-top:18rpx}.plan-summary{display:block;font-size:21rpx;color:#6d786f;line-height:1.5;margin-top:8rpx}.metrics{display:grid;grid-template-columns:repeat(3,1fr);gap:12rpx;margin-top:26rpx}.metrics view{background:rgba(255,255,255,.72);border-radius:24rpx;padding:20rpx}.metrics text:first-child{display:block;font-size:28rpx;font-weight:800}.metrics text:last-child{display:block;font-size:17rpx;color:#6d786f;margin-top:5rpx}.day-tabs{white-space:nowrap;margin-top:20rpx}.day-tab{display:inline-flex;width:auto;margin:0 10rpx 0 0;border-radius:22rpx;background:#e6eee3;color:#6d786f;font-size:21rpx;padding:4rpx 22rpx}.day-tab.active{background:#35a867;color:white}.city-card{display:flex;justify-content:space-between;align-items:center;background:#20352a;color:white;border-radius:34rpx;padding:26rpx 30rpx;margin-top:20rpx}.city-card text:first-child{display:block;font-size:19rpx;opacity:.7}.city-card view text:last-child{display:block;font-size:29rpx;font-weight:800;margin-top:7rpx}.city-emoji{font-size:44rpx}.timeline{position:relative;padding-top:22rpx}.node{display:grid;grid-template-columns:52rpx 1fr;gap:18rpx;margin-bottom:18rpx}.dot{width:50rpx;height:50rpx;border-radius:18rpx;background:#35a867;color:white;display:flex;align-items:center;justify-content:center;z-index:2}.dot.transport{background:#f5a94f}.node-card{background:white;border-radius:34rpx;padding:24rpx;box-shadow:0 12rpx 38rpx rgba(48,93,61,.09)}.time{display:block;font-size:19rpx;color:#35a867;font-weight:800}.node-title{display:block;font-size:27rpx;font-weight:800;margin-top:7rpx}.node-copy{display:block;font-size:20rpx;color:#6d786f;margin-top:7rpx}.inspiration{display:inline-flex;font-size:18rpx;color:#d25e61;background:#fff0f0;padding:9rpx 12rpx;border-radius:14rpx;margin-top:14rpx}
 
 .page-actions{display:flex;justify-content:space-between;gap:16rpx;margin-bottom:22rpx}.page-actions button{margin:0;padding:0 22rpx;height:72rpx;border-radius:22rpx;font-size:23rpx;display:flex;align-items:center;justify-content:center}.back-button{background:#20352a;color:white}.refresh-button{background:#e3efdf;color:#376647}.stage-card,.read-error{padding:26rpx;border-radius:28rpx;margin-bottom:22rpx;background:#edf2ea}.stage-card>text:first-child,.read-error>text:first-child{display:block;font-size:27rpx;font-weight:800}.stage-card>text+text,.read-error>text+text{display:block;margin-top:10rpx;font-size:23rpx;line-height:1.6;color:#6d786f}.stage-card.waiting{background:#e7f2e3}.stage-card.warning{background:#fff4df;border-left:0;margin-top:0}.stage-card.success{background:#e2f2e5}.stage-card button{margin:18rpx 0 0;padding:0 20rpx;height:64rpx;border-radius:18rpx;background:#20352a;color:white;font-size:23rpx;display:flex;align-items:center;justify-content:center}.read-error{background:#fff0ed;color:#a45548}.warnings{margin-top:26rpx;padding:26rpx;border-radius:28rpx;background:#fff7e7}.warnings-title{display:block;color:#8e6227;font-weight:800;font-size:26rpx}.warnings-description{display:block;margin-top:10rpx;color:#786e5e;font-size:22rpx;line-height:1.6}.warnings .warning{margin-top:16rpx;padding:18rpx;border:0;border-radius:18rpx;background:rgba(255,255,255,.7)}.warnings .warning text{color:#685d4e;font-size:23rpx;font-weight:400;line-height:1.65;word-break:break-word}
+</style>
+
+<style scoped>
+.warnings .needs-action{border-left:6rpx solid #b34e3c;background:#fff0ec}
+.warning-item{margin-top:18rpx;padding-top:14rpx;border-top:1rpx solid #e7ddc7}
 </style>

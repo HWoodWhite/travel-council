@@ -114,21 +114,32 @@ def validate_plan(plan: Plan, trip=None, preferences=(), facts: ValidationFacts 
                 issue("invalid_time_range", "节点结束时间必须晚于开始时间；跨日活动应拆成两天", node.id)
             if previous_end is not None and start < previous_end:
                 issue("schedule_overlap", "行程节点时间发生重叠", node.id)
-            if previous_node:
+            if previous_node and previous_node.type != "rest" and node.type != "rest":
                 leg = facts.legs.get(f"{previous_node.id}->{node.id}")
                 if leg:
                     walking += leg.walking_minutes
                     if start - previous_end < leg.duration_minutes:
                         issue("insufficient_transfer_time", "相邻地点之间没有留够交通时间", node.id)
                 else:
-                    unknown_legs = True
+                    transfer = next((t for t in day.transfers if
+                                     (t.from_node_id, t.to_node_id) == (previous_node.id, node.id)), None)
+                    selected = transfer.selected if transfer else None
+                    if selected and selected.walking_minutes is not None:
+                        walking += selected.walking_minutes
+                    elif transfer and transfer.options and all(o.walking_minutes is not None for o in transfer.options):
+                        # With no selected mode, even the least-walking known
+                        # option can establish that the walking cap is exceeded.
+                        walking += min(o.walking_minutes for o in transfer.options)
+                    if not selected or selected.duration_minutes is None or selected.walking_minutes is None:
+                        unknown_legs = True
             if date:
                 intervals.append((date + timedelta(minutes=start), date + timedelta(minutes=end), node.id))
-                if node.type == "poi":
+                if node.type in {"poi", "meal"}:
                     place = facts.places.get(node.poi_id or "")
                     windows = place.opening_hours.get(date.date().isoformat()) if place else None
                     if windows is None:
-                        issue("opening_hours_unverified", "缺少该日期的营业时间，尚未验证", node.id, "warning")
+                        note = facts.node_opening_notes.get(node.id) or "缺少该日期的营业时间，尚未验证"
+                        issue("opening_hours_unverified", f"「{node.title}」营业信息待核实：{note}", node.id, "warning")
                     else:
                         try:
                             inside = any(_minutes(a) <= start and end <= _minutes(b) for a, b in windows)
@@ -138,12 +149,32 @@ def validate_plan(plan: Plan, trip=None, preferences=(), facts: ValidationFacts 
                             issue("invalid_opening_hours", "营业时间数据格式有误", node.id)
             previous_end = max(previous_end, end) if previous_end is not None else end
             previous_node = node
+        # Online route estimates may not qualify as verified ValidationFacts,
+        # but a known duration still constrains the schedule. Never downgrade
+        # a known conflict to a missing-data warning.
+        positions = {node.id: index for index, node in enumerate(day.nodes)}
+        for transfer in day.transfers:
+            left = positions.get(transfer.from_node_id)
+            right = positions.get(transfer.to_node_id)
+            if left is None or right is None or left >= right:
+                issue("invalid_transfer", "交通路段与当天行程顺序不一致", transfer.to_node_id)
+                continue
+            try:
+                departure = max(_minutes(n.end_time) for n in day.nodes[left:right])
+                gap = _minutes(day.nodes[right].start_time) - departure
+            except (ValueError, TypeError):
+                continue  # Node time validation reports the original error.
+            options = [transfer.selected] if transfer.selected_mode else transfer.options
+            durations = [option.duration_minutes for option in options
+                         if option is not None and option.duration_minutes is not None]
+            if durations and min(durations) > gap:
+                issue("insufficient_transfer_time", "相邻地点之间没有留够交通时间", transfer.to_node_id)
         walking_by_day.append((walking, unknown_legs))
         if trip and unknown_legs:
             issue("transport_unverified", f"第 {day.day} 天部分交通耗时、步行量缺少数据", severity="warning")
 
     if math.isfinite(plan.estimated_cost_per_member) and total_cost > plan.estimated_cost_per_member + 0.01:
-        issue("underestimated_cost", "总人均费用低于各节点人均费用之和")
+        issue("underestimated_cost", "总人均费用低于各节点与已计入交通的人均费用合计")
     if trip:
         start_at = start_date + timedelta(minutes=_minutes(trip.start_time))
         end_at = datetime.strptime(trip.end_date, "%Y-%m-%d") if trip.end_date else start_date + timedelta(days=trip.days - 1)
@@ -171,7 +202,7 @@ def validate_plan(plan: Plan, trip=None, preferences=(), facts: ValidationFacts 
         if pref.walking_limit_minutes is not None:
             if any(walk > pref.walking_limit_minutes for walk, _ in walking_by_day):
                 issue("walking_limit_exceeded", "单日已知步行量超出成员上限")
-            if any(n.id not in facts.node_walking_minutes for d in plan.days for n in d.nodes):
+            if any(n.id not in facts.node_walking_minutes for d in plan.days for n in d.nodes if n.type in {"poi", "meal"}):
                 issue("walking_unverified", "部分节点内部步行耗时未提供，步行上限尚未完整验证", severity="warning")
         if pref.dietary_restrictions or pref.dietary_note or pref.accessibility_needs or pref.note:
             issue("text_constraints_unverified", "饮食、无障碍或补充文字要求需进一步核实", severity="warning")

@@ -2,6 +2,41 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { loadApi } from './load-api.mjs'
 const sut = await loadApi()
+
+test('warnings distinguish missing evidence, dated uncertainty, failed lookup and real conflicts', () => {
+  const warnings = [
+    '待核实｜信息缺失｜「甲馆」缺少近期营业原文或已维护日期规则',
+    '待核实｜已有资料待确认｜「乙馆」已取得常规营业时段，节假日需确认',
+    '「乙馆」营业信息待核实：原文含假日例外',
+    '待核实｜查询未完成｜「餐馆」详情查询失败',
+    '「甲馆 → 乙馆」没有留够交通时间，需要调整',
+    '费用信息不完整，不能判断整趟行程未超预算',
+    '供数提示｜用餐参考人均：餐馆约33元',
+  ]
+  const before = [...warnings]
+  const groups = sut.groupPlanWarnings(warnings), items = groups.flatMap(g => g.items)
+  assert.equal(groups[0].requiresAction, true)
+  assert.equal(items.find(i => i.subject === '甲馆').state, 'missing')
+  const dated = items.find(i => i.subject === '乙馆')
+  assert.equal(dated.state, 'pending'); assert.equal(dated.details.length, 2)
+  assert.equal(items.find(i => i.subject === '餐馆').state, 'lookup')
+  assert.equal(groups.find(g => g.id === 'cost').requiresAction, false)
+  assert.ok(items.some(i => i.state === 'reference'))
+  assert.deepEqual(new Set(items.flatMap(i => i.details)), new Set(warnings))
+  assert.deepEqual(warnings, before)
+})
+
+test('warning summaries retain all distinct details without changing confirmation evidence', () => {
+  const warnings = ['费用信息不完整，不能判断未超预算', '「陈家祠」票价待核实',
+    '缺少营业时间', '第1天交通耗时未知', '素食供应待核实', '地点未匹配', '其他说明', '费用信息不完整，不能判断未超预算']
+  const before = [...warnings]
+  const groups = sut.groupPlanWarnings(warnings)
+  assert.equal(groups.length, 6)
+  assert.equal(groups.find(g => g.id === 'cost').details.length, 2)
+  assert.deepEqual(new Set(groups.flatMap(g => g.details)), new Set(warnings))
+  assert.deepEqual(warnings, before)
+  assert.deepEqual(sut.groupPlanWarnings(['', '  ']), [])
+})
 const node = (id = 'a', extra = {}) => ({ id, poi_id: 'poi-original', type: 'poi', city: '广州', title: id,
   start_time: '10:00', end_time: '11:00', estimated_cost: 10, description: 'original',
   inspirations: [{ platform: 'other', title: '来源', source_url: 'https://example.com' }], ...extra })

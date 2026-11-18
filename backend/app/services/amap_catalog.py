@@ -153,6 +153,7 @@ class AmapCatalogClient:
                     province=item.get("pname") if isinstance(item.get("pname"), str) else None,
                     district=district, adcode=item.get("adcode") if isinstance(item.get("adcode"), str) else None,
                     provider="amap", provider_id=item["id"],
+                    provider_typecode=typecode or None,
                     observed_at=datetime.now(ZoneInfo("Asia/Shanghai")),
                     reference_cost_cny=reference,
                     reference_cost_observed_at=datetime.now(ZoneInfo("Asia/Shanghai")) if reference is not None else None,
@@ -184,6 +185,9 @@ class AmapCatalogClient:
         hours = business.get("opentime_week") if isinstance(business, dict) else None
         if isinstance(hours, str) and hours.strip():
             pois[0].opening_hours_text = hours
+        today_hours = business.get("opentime_today") if isinstance(business, dict) else None
+        if isinstance(today_hours, str) and today_hours.strip():
+            pois[0].opening_hours_today_text = today_hours.strip()
         pois[0].details_observed_at = datetime.now(ZoneInfo("Asia/Shanghai"))
         alias = business.get("alias") if isinstance(business, dict) else None
         if isinstance(alias, str) and alias.strip():

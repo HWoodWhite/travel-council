@@ -3,6 +3,7 @@ from pydantic import ValidationError
 
 from app.schemas import CityStop, Member, Plan, PlanDay, PreferencePayload, TimelineNode, Trip
 from app.schemas.validation import LegFacts, PlaceFacts, ValidationFacts
+from app.schemas.plan import PlanTransfer, TransferOption
 from app.validators import validate_plan
 
 
@@ -31,6 +32,55 @@ def codes(sample):
 
 def test_valid_full_context(sample):
     assert codes(sample) == set()
+
+
+@pytest.mark.parametrize("selected,durations,blocked", [
+    (None, [70, 80, 90], True),
+    (None, [None, None, None], False),
+    (None, [30, 80, 90], False),
+    ("walking", [70, 30, 20], True),
+    ("transit", [70, 30, 90], False),
+])
+def test_online_transfer_estimates_constrain_schedule(sample, selected, durations, blocked):
+    trip, plan, prefs, facts = sample
+    facts.legs.clear()  # Online estimates are not verified catalog leg facts.
+    plan.days[0].transfers = [PlanTransfer(
+        from_node_id="a", to_node_id="b", from_title="博物馆", to_title="公园",
+        departure_time="10:00", selected_mode=selected,  # Cannot override the node end.
+        options=[TransferOption(mode=mode, duration_minutes=duration)
+                 for mode, duration in zip(("walking", "transit", "driving"), durations)],
+    )]
+    issues = validate_plan(plan, trip, prefs, facts)
+    assert any(i.code == "insufficient_transfer_time" and i.severity == "error"
+               for i in issues) == blocked
+
+
+def test_online_transfer_cannot_use_time_reserved_for_rest(sample):
+    trip, plan, prefs, facts = sample
+    facts.legs.clear()
+    plan.days[0].nodes.insert(1, TimelineNode(
+        id="rest", type="rest", city="广州", title="休息", start_time="11:00",
+        end_time="11:50", estimated_cost=0, description="休息"))
+    plan.days[0].transfers = [PlanTransfer(
+        from_node_id="a", to_node_id="b", from_title="博物馆", to_title="公园",
+        departure_time="11:00", selected_mode="transit",
+        options=[TransferOption(mode="transit", duration_minutes=20)],
+    )]
+    assert "insufficient_transfer_time" in codes(sample)
+
+
+def test_available_online_duration_and_walking_do_not_claim_missing_transport(sample):
+    trip, plan, prefs, facts = sample
+    facts.legs.clear()
+    plan.days[0].transfers = [PlanTransfer(
+        from_node_id="a", to_node_id="b", from_title="博物馆", to_title="公园",
+        departure_time="11:00", selected_mode="walking",
+        options=[TransferOption(mode="walking", duration_minutes=4, walking_minutes=4,
+                                reference_cost_per_member_cny=0)],
+    )]
+    assert "transport_unverified" not in codes(sample)
+    plan.days[0].transfers[0].options[0].walking_minutes = 40
+    assert "walking_limit_exceeded" in codes(sample)
 
 
 @pytest.mark.parametrize("warning", ["待核实｜费用待核实：2 个节点无价格依据",

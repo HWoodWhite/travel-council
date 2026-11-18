@@ -104,6 +104,15 @@ def test_plan_is_valid_and_poi_ids_come_from_catalog():
     assert any(UNVERIFIED_PREFIX in warning for warning in result.warnings)
 
 
+def test_supply_warnings_only_describe_selected_places_and_retain_global_uncertainty():
+    supplied = bundle(POIS, issues=[issue("营业未知", place_key="p0"),
+                                   issue("票价未知", place_key="p1"), issue("其他全局提醒")])
+    warnings = BPlanningProvider._warnings(supplied, {POIS[0].id})
+    assert any("广东省博物馆" in text and "营业未知" in text for text in warnings)
+    assert not any("票价未知" in text for text in warnings)
+    assert any("其他全局提醒" in text for text in warnings)
+
+
 def test_changed_preferences_change_the_result():
     first = _provider(None, bind_run=False, planner=None).generate(context())
     changed = _provider(None, bind_run=False, planner=None).generate(
@@ -123,6 +132,55 @@ def test_unknown_poi_id_is_rejected():
 
     with pytest.raises(PlannerError, match="非 A 目录"):
         _provider(None, bind_run=False, planner=BadPlanner()).generate(context())
+
+
+def test_required_place_ignores_cached_hotspot_and_station_before_selecting_local_attraction():
+    invalid = [poi(f"amap:hotspot{i}", "陈家祠", category="other") for i in range(9)]
+    for item in invalid:
+        item.provider, item.provider_typecode = "amap", "190700"
+    invalid += [poi("amap:legacy", "陈家祠", category="other"),
+                poi("amap:station", "陈家祠", category="transport")]
+    invalid[-2].provider = "amap"  # Old rows lack the original typecode.
+    provider = _provider(None, bind_run=False, planner=None, pois=invalid + POIS)
+    query = provider._build_request(context(preferences=[preference(must_visit=["陈家祠"])])).places[0]
+    assert query.selected_poi_id == "gz-chen-clan" and query.categories == ["museum"]
+
+    provider = _provider(None, bind_run=False, planner=None, pois=invalid)
+    query = provider._build_request(context(preferences=[preference(must_visit=["陈家祠"])])).places[0]
+    assert query.query == "陈家祠" and query.selected_poi_id is None
+    assert "other" not in query.categories and "transport" not in query.categories
+
+
+def test_model_cannot_turn_address_hotspot_into_a_sightseeing_stop():
+    provider = _provider(None, bind_run=False, planner=None)
+    raw = provider.generate(context()).model_dump(mode="json")
+    node = raw["days"][0]["nodes"][0]
+    node.update(poi_id="amap:hotspot", type="poi")
+    allowed = {p.id: provider._poi_entry(p) for p in POIS}
+    allowed["amap:hotspot"] = {"name": "陈家祠", "city": "广州", "category": "other",
+                                "provider_typecode": "190700", "ticket_cny": None}
+    with pytest.raises(PlannerError, match="地址、交通设施"):
+        provider._finalize(context(), raw, allowed, [])
+
+
+def test_meal_price_and_name_do_not_prove_vegetarian_suitability():
+    provider = _provider(None, bind_run=False, planner=None)
+    raw = provider.generate(context()).model_dump(mode="json")
+    node = raw["days"][0]["nodes"][0]
+    node.update(type="meal", poi_id="amap:meal", description="有素食菜品，完全满足素食要求。")
+    raw["summary"] = "广州文化一日游。餐馆提供素食菜品。"
+    allowed = {p.id: provider._poi_entry(p) for p in POIS}
+    allowed["amap:meal"] = {"id": "amap:meal", "name": "普通粤菜馆", "city": "广州", "category": "meal",
+                           "address": "中山七路1号", "reference_cost_cny": 80,
+                           "reference_cost_source": {"note": "高德参考人均", "url": "https://example.com"}}
+    plan = provider._finalize(context(preferences=[preference(dietary_restrictions=["素食", "不吃辣"])]),
+                              raw, allowed, [])
+    meal = plan.days[0].nodes[0]
+    assert meal.title == "普通粤菜馆" and meal.estimated_cost == 80 and meal.cost_status == "estimated"
+    assert "有素食菜品" not in meal.description and "完全满足" not in meal.description
+    assert "素食、不吃辣" in meal.description and "尚未核实" in meal.description
+    assert "中山七路1号" in meal.description and "高德参考人均" in meal.description
+    assert "提供素食" not in plan.summary and "饮食要求尚未核实" in plan.summary
 
 
 def test_malformed_model_output_is_explicit_error():

@@ -112,7 +112,8 @@ def test_missing_transit_segments_do_not_become_zero_walking():
 def test_explicit_detail_enrichment_keeps_canonical_id_and_fee(repo):
     def handler(request):
         assert request.url.path == "/v5/place/detail"
-        return httpx.Response(200, json={"status": "1", "pois": [{**poi_data(), "business": {"opentime_week": "周一至周日09:00-17:00", "cost": "100"}}]})
+        return httpx.Response(200, json={"status": "1", "pois": [{**poi_data(), "business": {
+            "opentime_week": "周一至周日09:00-17:00", "opentime_today": "10:00-16:00", "cost": "100"}}]})
     client = AmapCatalogClient("test-key", transport=httpx.MockTransport(handler))
     catalog = CatalogRepository(repo)
     original = Poi(id="mct:canonical", name="人工核对过的地点", city="广州", ticket_cny=10,
@@ -123,6 +124,8 @@ def test_explicit_detail_enrichment_keeps_canonical_id_and_fee(repo):
     assert enriched.longitude == 113.3
     assert enriched.province == "广东"
     assert enriched.opening is None and enriched.opening_hours_text
+    assert enriched.opening_hours_today_text == "10:00-16:00"
+    assert catalog.get_poi(original.id).opening_hours_today_text == "10:00-16:00"
     assert catalog.coverage()["pois"] == 1
     repeated = MapDataService(repo, client).enrich_poi(original.id, "amap:B00000")
     assert repeated == enriched
@@ -145,6 +148,7 @@ def test_new_detail_without_hours_does_not_renew_old_opening(repo):
     from app.services.opening_service import opening_for_date
     now = datetime.now(ZoneInfo("Asia/Shanghai"))
     original = Poi(id="amap:B00000",name="地点",city="广州",opening_hours_text="周一至周日09:00-17:00",
+                   opening_hours_today_text="09:00-17:00",
                    details_observed_at=now-timedelta(days=40),entrance_location=(113.3,23.1),coordinate_system="GCJ-02",
                    longitude=113.3,latitude=23.1,ticket_cny=10,
                    sources=[{"url":"https://example.com/source","checked_on":now.date(),"note":"测试来源"}])
@@ -153,6 +157,7 @@ def test_new_detail_without_hours_does_not_renew_old_opening(repo):
         lambda r:httpx.Response(200,json={"status":"1","pois":[poi_data()]})))
     updated = MapDataService(repo,client).enrich_poi(original.id,original.id)
     assert updated.opening_hours_text is None and updated.entrance_location is None
+    assert updated.opening_hours_today_text is None
     assert opening_for_date(updated,now.date()).status == "unknown"
     assert updated.ticket_cny == 10
 
