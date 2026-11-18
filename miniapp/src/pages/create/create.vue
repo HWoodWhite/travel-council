@@ -116,7 +116,9 @@ const formatDate = (date: Date) => {
 }
 
 const today = formatDate(new Date())
-const presetCities = ['广州', '佛山', '顺德', '深圳', '珠海', '澳门', '香港', '惠州']
+const presetCities = ['广州', '佛山', '顺德', '深圳', '珠海', '惠州']
+// 高德地图 API 无法调取港澳地图信息，港澳一律不允许作为城市输入
+const BLOCKED_CITIES = new Set(['香港', '澳门', '中国香港', '中国澳门', 'hong kong', 'hongkong', 'macau', 'macao'])
 const selectedCities = ref<string[]>([])
 const customCity = ref('')
 const submitting = ref(false)
@@ -178,11 +180,16 @@ function toggleCity(city: string) {
 function addCustomCities() {
   const cities = [...new Set(customCity.value.trim().split(/\s+/).filter(Boolean))]
   if (!cities.length) return
-  const newCities = cities.filter((city) => !selectedCities.value.includes(city))
+  const isBlocked = (city: string) => BLOCKED_CITIES.has(city.trim().toLowerCase())
+  const rejected = cities.filter(isBlocked)
+  const allowed = cities.filter((city) => !isBlocked(city))
+  const newCities = allowed.filter((city) => !selectedCities.value.includes(city))
   const availableCount = 5 - selectedCities.value.length
   selectedCities.value.push(...newCities.slice(0, availableCount))
   customCity.value = ''
-  if (newCities.length > availableCount) {
+  if (rejected.length) {
+    uni.showToast({ title: '香港、澳门暂不支持（无地图数据）', icon: 'none' })
+  } else if (newCities.length > availableCount) {
     uni.showToast({ title: '最多保留前 5 座城市', icon: 'none' })
   } else if (!newCities.length) {
     uni.showToast({ title: '输入的城市已经添加过了', icon: 'none' })
