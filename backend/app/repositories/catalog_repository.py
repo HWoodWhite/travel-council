@@ -75,6 +75,7 @@ class CatalogRepository:
             if city == "长白山":
                 matches.append("(id=? AND province='吉林')")
                 args.append(CHANGBAISHAN_CORE_MCT_ID)
+                matches.append("(category='meal' AND province='吉林' AND json_extract(payload, '$.destination_scope')='长白山')")
             elif city == "延吉":
                 matches.append("(city='延边朝鲜族自治州' AND province='吉林' AND "
                                "((id LIKE 'mct:%' AND json_extract(payload, '$.name') LIKE '%延吉市%') OR "

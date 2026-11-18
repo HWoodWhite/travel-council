@@ -2,12 +2,14 @@ from datetime import date
 
 import pytest
 
+from app.schemas import Plan
 from app.schemas.catalog import Poi
 from app.schemas.preference import PreferencePayload
+from app.schemas.trip import CityStop
 from app.services.business_service import business_service
 from app.services.itinerary_candidates import _anchors
 from app.services.planning_preflight import PlanningRequirementsConflict
-from test_b_provider import _provider, bundle, context, preference
+from test_b_provider import _provider, bundle, context, preference, trip
 from test_business_api import TestPlanner, client, room, start
 
 
@@ -68,6 +70,44 @@ def test_required_reviewed_ticket_gets_an_actionable_budget_conflict():
                                preference(user_id="u2", budget=80)])
     with pytest.raises(PlanningRequirementsConflict, match=r"测试博物馆.*120.00.*80.00.*40.00"):
         provider.generate(ctx)
+
+
+@pytest.mark.parametrize("cities, placeholder", [
+    (("长白山", "延吉市"), True),
+    (("长白山", "延吉市"), False),
+    (("延吉市", "长白山"), True),
+])
+def test_changbaishan_coach_guidance_preserves_unverified_timing_and_cost(cities, placeholder):
+    provider = _provider(None, bind_run=False, planner=None)
+    ctx = context(trip=trip([CityStop(city=city, theme="联调") for city in cities]))
+    transfer = {"id": "transfer", "type": "intercity_transport", "city": cities[1],
+                "title": "跨城交通待选", "start_time": "08:00", "end_time": "09:00",
+                "cost_status": "unknown", "description": "原交通提示"}
+    days = []
+    for day, city in enumerate(cities, start=1):
+        nodes = [{"id": f"visit-{day}", "poi_id": f"poi-{day}", "type": "poi", "city": city,
+                  "title": "可核对的景点", "start_time": "10:00", "end_time": "11:00", "description": ""}]
+        if day == 2 and placeholder:
+            nodes.insert(0, transfer)
+        days.append({"day": day, "city": city, "theme": "联调", "nodes": nodes})
+    plan = Plan(id="coach-test", trip_id=ctx.trip.id, version=1, name="接驳测试", score=80,
+                estimated_cost_per_member=24, pace="balanced", summary="", days=days)
+
+    provider._finish_draft(ctx, plan, None, None)
+    provider._finish_draft(ctx, plan, None, None)
+
+    if cities[0] == "长白山":
+        assert len(plan.warnings) == 1
+        assert "北景区游客集散中心和长白山站综合客运枢纽" in plan.warnings[0]
+        assert "确认出行当日" in plan.warnings[0] and "https://cnq.changbaishan.gov.cn/" in plan.warnings[0]
+        assert plan.budget_status == "undetermined"
+    else:
+        assert not plan.warnings
+    assert plan.estimated_cost_per_member == 24
+    if placeholder:
+        node = plan.days[1].nodes[0]
+        assert (node.start_time, node.end_time, node.estimated_cost, node.cost_status) == ("08:00", "09:00", 0, "unknown")
+        assert ("旅游定制公交" in node.description) == (cities[0] == "长白山")
 
 
 def test_trip_list_projects_published_and_failed_status_for_two_future_trips(monkeypatch):

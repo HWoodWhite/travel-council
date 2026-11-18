@@ -24,7 +24,7 @@ def node(p, start, end, price=0):
 
 
 def context(days=1, end="18:00"):
-    trip = SimpleNamespace(start_date="2026-11-18", end_date=f"2026-11-{17+days}", end_time=end, days=days,
+    trip = SimpleNamespace(start_date="2026-11-18", start_time="09:00", end_date=f"2026-11-{17+days}", end_time=end, days=days,
                            members=["member-1", "member-2"])
     return SimpleNamespace(trip=trip, preferences=[], decisions=[])
 
@@ -67,6 +67,130 @@ def test_compares_options_shifts_for_transit_and_only_counts_selected_fare(end, 
         preserve_manual_logistics(result, edited)
         assert edited.transport_cost_per_member == 0 and edited.estimated_cost_per_member == 10
         assert any("人工修改" in line for line in edited.warnings)
+
+
+@pytest.mark.parametrize("departure, fits", [("13:00", True), ("11:15", False)])
+def test_long_scenic_walk_uses_slack_without_moving_fixed_transport(departure, fits):
+    park, temple, path = (poi(f"poi:{i}", title) for i, title in enumerate(
+        ["西山森林公园", "西山景区-太华寺", "西山风景区-太华古道"]))
+    booked = TimelineNode(id="booked", city="广州", type="intercity_transport", title="已选跨城接驳",
+                          start_time=departure, end_time="14:00", estimated_cost=25, description="")
+    plan = plan_with_days([node(park, "09:00", "10:00"), node(temple, "10:20", "11:00"),
+                           node(path, "11:05", "11:10"), booked])
+    catalog = SimpleNamespace(get_poi={p.id: p for p in (park, temple, path)}.get)
+    context_for_day = context(end="14:00")
+    context_for_day.preferences = [SimpleNamespace(submitted=True, available_from="2026-11-18 09:00",
+                                                   available_until="2026-11-18 14:00"),
+                                   SimpleNamespace(submitted=False, available_from=None,
+                                                   available_until="2026-11-18 10:00")]
+
+    def supply(_, request):
+        origin = request.places[0].selected_poi_id
+        duration = 59 if origin == park.id else 17
+        route = SimpleNamespace(duration_minutes=duration, walking_minutes=duration, cost_cny=0,
+                                taxi_cost_per_vehicle_cny=None)
+        return SimpleNamespace(legs=[SimpleNamespace(index=0, status="available", route=route)],
+                               issues=[], external_requests=1)
+
+    add_logistics(context_for_day, plan, catalog, supply,
+                  {"budget_per_member": 100, "walking_limit_minutes": 60}, True)
+    day = plan.days[0]
+    assert (day.nodes[-1].start_time, day.nodes[-1].end_time) == (departure, "14:00")
+    assert [n.id for n in day.nodes] == [park.id, temple.id, path.id, booked.id]
+    issues = [issue for issue in validate_plan(plan) if issue.code == "insufficient_transfer_time"]
+    if fits:
+        assert [(n.start_time, n.end_time) for n in day.nodes[1:3]] == [("10:59", "11:39"), ("11:56", "12:01")]
+        assert day.transfers[0].selected_mode == "walking"
+        assert day.transfers[0].adjusted_minutes == 39
+        assert issues == []
+    else:
+        assert (day.nodes[1].start_time, day.nodes[1].end_time) == ("10:20", "11:00")
+        assert day.transfers[0].selected_mode is None
+        assert issues[0].node_id == temple.id
+        assert "第 1 天「西山森林公园 → 西山景区-太华寺」只留了 20 分钟，已知路线需要 59 分钟" in issues[0].message
+
+
+@pytest.mark.parametrize("last_entry, fits", [("13:20", True), ("13:19", False)])
+def test_delay_can_wait_for_the_next_opening_window_before_last_entry(monkeypatch, last_entry, fits):
+    a, b = poi("poi:a", "第一站"), poi("poi:b", "午间关闭的展馆")
+    plan = plan_with_days([node(a, "09:00", "10:00"), node(b, "10:02", "10:32")])
+    catalog = SimpleNamespace(get_poi={a.id: a, b.id: b}.get)
+    opening = SimpleNamespace(status="known", windows=[("09:00", "10:35"), ("13:20", "15:30")],
+                              last_entry=last_entry)
+    monkeypatch.setattr(itinerary_logistics, "opening_for_date", lambda *_: opening)
+
+    add_logistics(context(), plan, catalog, routes,
+                  {"budget_per_member": 20, "walking_limit_minutes": 20}, True)
+    stop = plan.days[0].nodes[1]
+    leg = plan.days[0].transfers[0]
+    assert (stop.start_time, stop.end_time) == (("13:20", "13:50") if fits else ("10:02", "10:32"))
+    assert leg.selected_mode == ("transit" if fits else None)
+    assert leg.adjusted_minutes == (198 if fits else 0)
+
+
+def test_moves_existing_late_stop_earlier_when_the_known_opening_allows_it(monkeypatch):
+    tower, hall = poi("poi:tower", "西山风景区-海会塔"), poi("poi:hall", "西山风景区-华亭寺云楼")
+    plan = plan_with_days([node(tower, "15:15", "15:50"), node(hall, "16:20", "16:45")])
+    catalog = SimpleNamespace(get_poi={p.id: p for p in (tower, hall)}.get)
+    opening = SimpleNamespace(status="known", windows=[("08:30", "16:30")], last_entry=None)
+    monkeypatch.setattr(itinerary_logistics, "opening_for_date", lambda *_: opening)
+
+    def supply(_, request):
+        walk = SimpleNamespace(duration_minutes=1, walking_minutes=1, cost_cny=0, taxi_cost_per_vehicle_cny=None)
+        return SimpleNamespace(legs=[SimpleNamespace(index=0, status="available", route=walk)], issues=[], external_requests=0)
+
+    add_logistics(context(), plan, catalog, supply, {"budget_per_member": None, "walking_limit_minutes": 60}, True)
+    stop = plan.days[0].nodes[1]
+    assert (stop.start_time, stop.end_time) == ("16:05", "16:30")
+    assert plan.days[0].transfers[0].selected_mode == "walking"
+
+
+def test_checks_trip_boundary_even_when_a_route_fits_the_original_gap():
+    waterfall, meal = poi("poi:waterfall", "叠水瀑布"), poi("poi:meal", "川味餐厅", category="meal")
+    dinner = node(meal, "17:52", "18:22")
+    dinner.type = "meal"
+    plan = plan_with_days([node(waterfall, "16:00", "17:03"), dinner])
+    catalog = SimpleNamespace(get_poi={p.id: p for p in (waterfall, meal)}.get)
+
+    def supply(_, request):
+        timings = {"walking": (37, 37), "transit": (49, 41), "driving": (25, None)}
+        return SimpleNamespace(legs=[SimpleNamespace(index=i, status="available", route=SimpleNamespace(
+            duration_minutes=timings[leg.mode][0], walking_minutes=timings[leg.mode][1], cost_cny=None,
+            taxi_cost_per_vehicle_cny=30 if leg.mode == "driving" else None)) for i, leg in enumerate(request.legs)],
+            issues=[], external_requests=0)
+
+    add_logistics(context(), plan, catalog, supply, {"budget_per_member": 100, "walking_limit_minutes": 60}, True)
+    stop = plan.days[0].nodes[1]
+    assert (stop.start_time, stop.end_time) == ("17:30", "18:00")
+    assert plan.days[0].transfers[0].selected_mode == "driving"
+
+
+@pytest.mark.parametrize("departure, fits", [("16:30", True), ("16:15", False)])
+def test_repairs_overlapping_stops_without_inventing_missing_route_times(departure, fits):
+    forest, tower = poi("poi:forest", "西山森林公园"), poi("poi:tower", "西山风景区-海会塔")
+    fixed = TimelineNode(id="booked", city="广州", type="intercity_transport", title="已选跨城接驳",
+                         start_time=departure, end_time="17:00", estimated_cost=25, description="")
+    plan = plan_with_days([node(forest, "15:00", "16:00"), node(tower, "15:50", "16:10"), fixed])
+    catalog = SimpleNamespace(get_poi={forest.id: forest}.get)
+
+    def supply(_, request):
+        pytest.fail("Missing coordinates must not trigger a route query")
+
+    add_logistics(context(), plan, catalog, supply, {"budget_per_member": None, "walking_limit_minutes": 60}, True)
+    day = plan.days[0]
+    assert (day.nodes[-1].start_time, day.nodes[-1].end_time) == (departure, "17:00")
+    issues = [issue for issue in validate_plan(plan) if issue.code == "schedule_overlap"]
+    if fits:
+        assert (day.nodes[1].start_time, day.nodes[1].end_time) == ("16:00", "16:20")
+        assert not issues
+        transfer = day.transfers[0]
+        assert transfer.requires_review and transfer.selected_mode is None
+        assert all(option.duration_minutes is None for option in transfer.options)
+        assert "缺少路线端点坐标" in plan.warnings[0]
+    else:
+        assert (day.nodes[1].start_time, day.nodes[1].end_time) == ("15:50", "16:10")
+        assert issues[0].node_id == tower.id
+        assert "西山森林公园」结束于 16:00，与「西山风景区-海会塔」的开始时间 15:50 重叠" in issues[0].message
 
 
 def test_manual_total_preserves_extra_costs_and_removes_stale_fare_once():

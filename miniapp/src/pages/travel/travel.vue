@@ -10,10 +10,11 @@
     <view class="search"><text>⌕</text><input v-model="keyword" placeholder="搜索旅行名称或城市" /><button v-if="keyword" @click="keyword=''">×</button></view>
 
     <view class="summary">
-      <view><text>{{ visibleCount }}</text><text>全部旅行</text></view>
-      <view><text>{{ groupedTrips.ongoing.length }}</text><text>正在进行</text></view>
-      <view><text>{{ groupedTrips.upcoming.length }}</text><text>即将到来</text></view>
+      <view><text>{{ trips.length }}</text><text>全部旅行</text></view>
+      <view><text>{{ allGroups.ongoing.length }}</text><text>正在进行</text></view>
+      <view><text>{{ allGroups.upcoming.length }}</text><text>即将到来</text></view>
     </view>
+    <text v-if="query && !loading" class="search-result-count">搜索结果 {{ visibleCount }} 场</text>
 
     <template v-for="group in groups" :key="group.key">
       <view v-if="groupedTrips[group.key].length" class="section">
@@ -45,7 +46,7 @@
       </view>
     </template>
 
-    <view v-if="!loading && !visibleCount" class="empty"><text>⌕</text><text>{{ keyword ? '没有找到相关旅行' : '还没有加入旅行' }}</text><text>{{ keyword ? '换个名称或城市试试' : '点击右上角加号，开始第一段旅程' }}</text></view>
+    <view v-if="!loading && !visibleCount" class="empty"><text>⌕</text><text>{{ query ? '没有找到相关旅行' : '还没有加入旅行' }}</text><text>{{ query ? '换个名称或城市试试' : '点击右上角加号，开始第一段旅程' }}</text></view>
     </view>
   </view>
 </template>
@@ -88,16 +89,20 @@ const groups: Array<{ key: GroupKey; label: string; badge: string }> = [
   { key: 'ended', label: '已结束', badge: '已完成' },
 ]
 
-const filteredTrips = computed(() => {
-  const query = keyword.value.trim().toLowerCase()
-  if (!query) return trips.value
-  return trips.value.filter((trip) => `${trip.title} ${trip.cities.join(' ')}`.toLowerCase().includes(query))
-})
-const groupedTrips = computed<Record<GroupKey, TravelCard[]>>(() => ({
-  ongoing: filteredTrips.value.filter((trip) => trip.group === 'ongoing'),
-  upcoming: filteredTrips.value.filter((trip) => trip.group === 'upcoming'),
-  ended: filteredTrips.value.filter((trip) => trip.group === 'ended'),
-}))
+function groupTrips(items: TravelCard[]): Record<GroupKey, TravelCard[]> {
+  return {
+    ongoing: items.filter((trip) => trip.group === 'ongoing'),
+    upcoming: items.filter((trip) => trip.group === 'upcoming'),
+    ended: items.filter((trip) => trip.group === 'ended'),
+  }
+}
+
+const query = computed(() => keyword.value.trim().toLowerCase())
+const filteredTrips = computed(() => query.value
+  ? trips.value.filter((trip) => `${trip.title} ${trip.cities.join(' ')}`.toLowerCase().includes(query.value))
+  : trips.value)
+const allGroups = computed(() => groupTrips(trips.value))
+const groupedTrips = computed(() => query.value ? groupTrips(filteredTrips.value) : allGroups.value)
 const visibleCount = computed(() => filteredTrips.value.length)
 
 function openCreate() {
@@ -198,6 +203,7 @@ onUnload(stopRefreshing)
 .add-button::after{border:0}
 .add-button text{display:block;font-size:40rpx;font-weight:400;line-height:1;transform:translateY(-1rpx)}
 .progress-state{display:inline-flex;margin-left:10rpx;padding:8rpx 13rpx;border-radius:99rpx;background:#eaf4e8;color:#355e46;font-size:20rpx;font-weight:750}
+.search-result-count{display:block;margin:22rpx 5rpx 0;color:#5c6e62;font-size:22rpx}
 /* 真机可读性：在不改变信息层级的前提下整体放大正文与操作文字。 */
 .content{padding-left:34rpx;padding-right:34rpx}.eyebrow{font-size:20rpx}.title{font-size:54rpx}.subtitle{font-size:24rpx;line-height:1.5}.add-button{width:82rpx;height:82rpx;line-height:82rpx;font-size:46rpx}.search{height:94rpx;padding:0 26rpx}.search>text{font-size:35rpx}.search input{font-size:25rpx}.summary view{padding:22rpx 10rpx}.summary text:first-child{font-size:34rpx}.summary text:last-child{font-size:20rpx}.section-head{font-size:22rpx}.section-head view{font-size:32rpx}.trip-card{padding:32rpx}.trip-state{font-size:20rpx;padding:8rpx 15rpx}.trip-title{font-size:35rpx;line-height:1.35}.trip-date{font-size:24rpx;line-height:1.5}.cities text{font-size:22rpx;padding:9rpx 15rpx}.trip-bottom{font-size:22rpx;gap:8rpx}.avatars view{width:48rpx;height:48rpx;margin-right:-9rpx;border:3rpx solid white;border-radius:50%;background:#e5efe2;display:flex;align-items:center;justify-content:center;overflow:hidden}.avatars image{width:100%;height:100%}.avatars text{font-size:22rpx}.trip-action{margin-left:auto;color:#2e8050;font-weight:800}.delete-area{display:flex;flex-direction:column;align-items:flex-end;gap:5rpx;max-width:150rpx}.delete-area>text{font-size:18rpx;line-height:1.3;color:#9aa29d;text-align:right}.trash-button,.dissolve-button{width:62rpx;height:58rpx;margin:0;padding:0;border-radius:19rpx;background:#edf0ed;color:#737d76;display:flex;align-items:center;justify-content:center}.trash-button{flex-direction:column}.dissolve-button{width:78rpx;font-size:20rpx;font-weight:750;line-height:1}.trash-lid{width:25rpx;height:5rpx;border-radius:3rpx;background:#7d8780;margin-bottom:3rpx;position:relative}.trash-lid::before{content:'';position:absolute;width:11rpx;height:4rpx;border-radius:3rpx 3rpx 0 0;background:#7d8780;left:7rpx;top:-5rpx}.trash-body{width:20rpx;height:23rpx;border:4rpx solid #7d8780;border-top:0;border-radius:0 0 5rpx 5rpx}.empty text:nth-child(2){font-size:30rpx}.empty text:last-child{font-size:22rpx}
 </style>

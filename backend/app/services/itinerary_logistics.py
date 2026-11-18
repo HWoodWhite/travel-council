@@ -1,5 +1,5 @@
 """Attach sourced transport estimates to a planned itinerary."""
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 from math import ceil, cos, hypot, radians
 import re
 from time import monotonic
@@ -9,6 +9,7 @@ from ..schemas.plan import PlanTransfer, TransferOption
 from ..schemas.planning_data import LegQuery, PlaceQuery, PlanningDataRequest
 from ..schemas.validation import walking_limit_exceeded
 from .opening_service import opening_for_date
+from .planning_preflight import group_availability
 
 
 MODES = ("walking", "transit", "driving")
@@ -46,49 +47,75 @@ def endpoint(key, poi, day):
                       categories=[poi.category], required_fields=[], visit_date=day, enrich_details=False)
 
 
-def _latest_activity_end(context, service_day):
-    trip = context.trip
-    limits = [23 * 60 + 59]
-    if service_day.isoformat() == (trip.end_date or trip.start_date):
-        limits.append(minutes(trip.end_time or "23:59"))
-    for preference in context.preferences:
-        if preference.available_until:
-            try:
-                end = datetime.fromisoformat(preference.available_until)
-            except ValueError:
-                continue  # The business Validator reports malformed input.
-            if end.date() == service_day:
-                limits.append(end.hour * 60 + end.minute)
-            elif end.date() < service_day:
-                limits.append(0)
-    return min(limit for limit in limits if limit is not None)
-
-
-def _shift_suffix(context, catalog, day, index, delta, service_day):
-    if delta <= 0:
-        return []
-    latest = _latest_activity_end(context, service_day)
+def _day_activity_bounds(context, service_day):
+    start, end = group_availability(context.trip, context.preferences)
+    if not start.date() <= service_day <= end.date():
+        return 24 * 60, 0
+    first = start.hour * 60 + start.minute if start.date() == service_day else 0
+    last = end.hour * 60 + end.minute if end.date() == service_day else 23 * 60 + 59
     confirmed_ends = [minutes(match[1].replace("：", ":")) for d in context.decisions
                       if d.status == "confirmed" and d.kind == "revision"
                       for match in DAILY_END.finditer(d.content or "")]
-    daily_limit = min((x for x in confirmed_ends if x is not None), default=latest)
-    changes = []
-    for node in day.nodes[index:]:
-        start, end = minutes(node.start_time), minutes(node.end_time)
-        limit = min(latest, daily_limit)
-        if start is None or end is None or end <= start or end + delta > limit:
+    return first, min([last, *(value for value in confirmed_ends if value is not None)])
+
+
+def _fit_activity_start(catalog, node, service_day, start, duration, arrival, limit):
+    windows = [(0, limit)]
+    last_entry = limit
+    poi = lookup_place(catalog, node)
+    if node.type in {"poi", "meal"} and poi is not None:
+        opening = opening_for_date(poi, service_day)
+        if opening.status == "closed":
             return None
-        start, end = start + delta, end + delta
-        poi = lookup_place(catalog, node)
-        if node.type in {"poi", "meal"} and poi is not None:
-            opening = opening_for_date(poi, service_day)
-            if opening.status == "closed" or (opening.windows is not None and not any(
-                    clock(start) >= a and clock(end) <= b for a, b in opening.windows)):
-                return None
-            if opening.last_entry is not None and clock(start) > opening.last_entry:
-                return None
-        changes.append((node, clock(start), clock(end)))
+        if opening.windows is not None:
+            windows = [(minutes(a), minutes(b)) for a, b in opening.windows]
+        if opening.last_entry is not None:
+            last_entry = minutes(opening.last_entry)
+    possible = []
+    for opens, closes in windows:
+        earliest = max(arrival, opens)
+        latest = min(last_entry, min(limit, closes) - duration)
+        if earliest <= latest:
+            possible.append(min(max(start, earliest), latest))
+    return min(possible, key=lambda value: abs(value - start), default=None)
+
+
+def _fit_suffix(catalog, day, index, arrival, bounds, service_day):
+    first, limit = bounds
+    changes = []
+    earliest = max(first, arrival)
+    for offset, node in enumerate(day.nodes[index:]):
+        start, end = minutes(node.start_time), minutes(node.end_time)
+        if start is None or end is None or end <= start:
+            return None
+        if offset and earliest <= start:
+            break  # Unallocated time absorbed the delay; later bookings can stay put.
+        if node.type == "intercity_transport":
+            return changes if earliest <= start and end <= limit else None
+        duration = end - start
+        fitted = _fit_activity_start(catalog, node, service_day, start, duration, earliest, limit)
+        if fitted is None:
+            return None
+        if fitted != start:
+            changes.append((node, clock(fitted), clock(fitted + duration)))
+        earliest = fitted + duration
     return changes
+
+
+def _separate_overlapping_activities(catalog, day, bounds, service_day):
+    latest_end = 0
+    for index, node in enumerate(day.nodes):
+        start, end = minutes(node.start_time), minutes(node.end_time)
+        if start is None or end is None or end <= start:
+            continue  # The Validator reports invalid activity times.
+        if start < latest_end:
+            # Fix the activity overlap before routes are available. The route
+            # comparison still checks real durations or marks the leg unknown.
+            changes = _fit_suffix(catalog, day, index, latest_end, bounds, service_day)
+            for activity, new_start, new_end in changes or []:
+                activity.start_time, activity.end_time = new_start, new_end
+            end = minutes(node.end_time)
+        latest_end = max(latest_end, end)
 
 
 def _options(context, supply, endpoints, service_day, leave, modes, limit, offline_reason):
@@ -219,6 +246,10 @@ def _plan_transfers(context, plan, catalog, supply, constraints, map_requests_av
         remaining_requests = min(remaining_requests, map_requests_available)
     quota_limited = map_requests_available is not None and map_requests_available <= ROUTE_REQUEST_LIMIT
     days = [day for day in plan.days if 1 <= day.day <= context.trip.days]
+    service_days = [first + timedelta(days=day.day - 1) for day in days]
+    activity_bounds = [_day_activity_bounds(context, service_day) for service_day in service_days]
+    for day, service_day, bounds in zip(days, service_days, activity_bounds):
+        _separate_overlapping_activities(catalog, day, bounds, service_day)
     pairs_by_day = [_day_pairs(day, catalog) for day in days]
     remaining_pairs = sum(pair[-1] is not None for pairs in pairs_by_day for pair in pairs)
     walking_limit = constraints["walking_limit_minutes"]
@@ -229,7 +260,7 @@ def _plan_transfers(context, plan, catalog, supply, constraints, map_requests_av
         for day_index, pair in group:
             day = days[day_index]
             warnings = warnings_by_day[day_index]
-            service_day = first + timedelta(days=day.day - 1)
+            service_day = service_days[day_index]
             index, left, node, rest, endpoints = pair
             label = f"第{day.day}天「{left.title} → {node.title}」"
             departure = _departure(left, rest)
@@ -260,7 +291,8 @@ def _plan_transfers(context, plan, catalog, supply, constraints, map_requests_av
             remaining_requests = 0 if quota_exhausted else remaining_requests - used
             quota_limited |= quota_exhausted
             summary.options = options
-            gap = minutes(node.start_time) - departure
+            scheduled_start = minutes(node.start_time)
+            gap = scheduled_start - departure
             available = [(option, False if walking_limit is None else walking_limit_exceeded(
                 option.continuous_walking_minutes, option.walking_minutes, walking_limit))
                 for option in options if option.duration_minutes is not None]
@@ -274,14 +306,14 @@ def _plan_transfers(context, plan, catalog, supply, constraints, map_requests_av
             for option, walking_status in available:
                 if walking_status is True:
                     continue
-                delta = max(0, option.duration_minutes - gap)
-                changes = _shift_suffix(context, catalog, day, index, delta, service_day)
+                changes = _fit_suffix(catalog, day, index, departure + option.duration_minutes,
+                                      activity_bounds[day_index], service_day)
                 if changes is None:
                     continue
                 for stop, start, end in changes:
                     stop.start_time, stop.end_time = start, end
                 summary.selected_mode = option.mode
-                summary.adjusted_minutes = delta
+                summary.adjusted_minutes = max(0, minutes(node.start_time) - scheduled_start)
                 if remaining_cost is not None and option.reference_cost_per_member_cny is not None:
                     remaining_cost -= option.reference_cost_per_member_cny
                 summary.requires_review = option.reference_cost_per_member_cny is None or walking_status is None

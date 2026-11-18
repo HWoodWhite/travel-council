@@ -10,7 +10,10 @@ from zoneinfo import ZoneInfo
 
 from ..repositories.catalog_repository import CatalogRepository
 from ..repositories.planning_data_repository import PlanningDataRepository
-from ..schemas.catalog import Poi, normalize_city, project_poi_city
+from ..schemas.catalog import (
+    CatalogImport, Evidence, Poi, YANJI_MUSEUM_AMAP_ID, YANJI_MUSEUM_MCT_ID,
+    is_changbaishan_north_map_poi, normalize_city, project_poi_city,
+)
 from ..schemas.planning_data import (
     PlanningDataRequest, PlanningDataBundle, PlaceResolution, DataIssue, LegResult,
 )
@@ -24,6 +27,17 @@ def normalized_name(value):
 
 
 SIGHTSEEING_CATEGORIES = ("attraction", "museum", "park")
+CHANGBAISHAN_NORTH_HUB = "长白山北景区游客集散中心"
+_NORTH_HUB_NAMES = {
+    normalized_name(name) for name in (
+        CHANGBAISHAN_NORTH_HUB, "长白山北景区游客集散中心（传奇小镇）",
+        "北景区游客集散中心", "北景区游客集散中心（传奇小镇）",
+        "池北区交通集散中心", "池北区交通集散中心（传奇小镇）",
+    )
+}
+_NORTH_TOWN_NAME = "长白山传奇小镇"
+_NORTH_TOWN_NAMES = {normalized_name(_NORTH_TOWN_NAME), "传奇小镇"}
+_NORTH_HUB_EVIDENCE = "https://www.changbaishan.gov.cn/zbsly/lyfw/jt/202607/t20260728_271246.html"
 VISITOR_FACILITY = re.compile(
     r"停车场|管理局|售票|游客中心|员工通道|休息亭|休息区|餐厅|餐馆|酒店|宾馆|民宿"
     r"|(?:收票|验票|检票|取票)(?:处|口|点|窗口|柜台|机)"
@@ -73,6 +87,14 @@ class PlanningDataService:
 
     def _complete_selected(self, query, selected):
         stored = self.catalog.get_poi(selected.id)
+        if selected.id == YANJI_MUSEUM_MCT_ID and query.city == "延吉":
+            enriched = self.maps.enrich_poi(selected.id, YANJI_MUSEUM_AMAP_ID,
+                                            match_basis="reviewed_yanji_museum_identity")
+            scoped = project_poi_city(enriched, query.city)
+            if scoped is None:
+                raise MapDataError("延边博物馆地图详情未匹配延吉市，请重新核对", code="invalid_selection")
+            return PlaceResolution(key=query.key, query=query.query, city=query.city, status="resolved",
+                                   selected=scoped, candidates=[scoped], match_basis="reviewed_yanji_museum_identity")
         if stored is not None and normalize_city(stored.city or "") != query.city:
             # A trusted directory scope locates the record for planning. It
             # does not assert identity with an arbitrary external map result.
@@ -122,6 +144,9 @@ class PlanningDataService:
 
     def resolve(self, query, *, allow_online=False):
         """Exact names or explicit selection only; fuzzy hits remain suggestions."""
+        if (query.city == "长白山" and query.query == "餐厅" and query.categories == ["meal"]
+                and not query.selected_poi_id):
+            return self._changbaishan_north_meals(query, allow_online)
         candidates = self.catalog.list_pois(query.city, keyword=query.query, limit=200)
         if query.selected_poi_id:
             selected = self.catalog.get_poi(self.data.canonical_id(query.selected_poi_id))
@@ -158,6 +183,49 @@ class PlanningDataService:
         return PlaceResolution(key=query.key, query=query.query, city=query.city,
                                status="ambiguous" if suggestions else "not_found", candidates=suggestions,
                                match_basis="bounded_search_not_proof_of_nonexistence")
+
+    def _changbaishan_north_meals(self, query, allow_online):
+        # The scenic area spans several slopes. Search around the identified
+        # north-slope visitor hub in the town, never around a mountain centroid.
+        if not allow_online:
+            candidates = self.catalog.list_pois(query.city, category="meal", limit=4)
+            return PlaceResolution(key=query.key, query=query.query, city=query.city,
+                                   status="ambiguous" if candidates else "not_found", candidates=candidates,
+                                   match_basis="near_known_stops" if candidates else "no_nearby_candidate")
+
+        def hubs(pois, names):
+            return {poi.id: poi for poi in pois if is_changbaishan_north_map_poi(poi)
+                    and poi.category != "meal" and self._has_map_coordinates(poi)
+                    and normalized_name(poi.name) in names}
+
+        region = "延边朝鲜族自治州"
+        found = hubs(self.catalog.list_pois(region, province="吉林", keyword="集散中心", limit=200), _NORTH_HUB_NAMES)
+        if not found:
+            found = hubs(self.maps.search(region, CHANGBAISHAN_NORTH_HUB, max_pages=1), _NORTH_HUB_NAMES)
+        if len(found) != 1:
+            # The district's station guide locates the same hub in 传奇小镇.
+            found = hubs(self.maps.search(region, _NORTH_TOWN_NAME, max_pages=1), _NORTH_TOWN_NAMES)
+        candidates = []
+        if len(found) == 1:
+            origin, = found.values()
+            result = self.maps.nearby(origin.id, category="meal", radius=1800, allow_online=allow_online)
+            evidence = Evidence(url=_NORTH_HUB_EVIDENCE, checked_on=date(2026, 7, 28),
+                                note="官方公交站点说明确认北坡集散中心。餐馆为高德周边候选，需下山到镇内用餐。")
+            for item in result["items"]:
+                poi = self._canonical_poi(Poi.model_validate(item["poi"]))
+                if poi.category != "meal" or not is_changbaishan_north_map_poi(poi):
+                    continue
+                candidates.append(poi.model_copy(update={
+                    "destination_scope": "长白山", "sources": poi.sources if evidence in poi.sources else [*poi.sources, evidence],
+                }))
+                if len(candidates) == 4:
+                    break
+            if candidates:
+                self.catalog.import_catalog(CatalogImport(pois=candidates))
+        return PlaceResolution(key=query.key, query=query.query, city=query.city,
+                               status="ambiguous" if candidates else "not_found",
+                               candidates=[project_poi_city(poi, query.city) for poi in candidates],
+                               match_basis="near_known_stops" if candidates else "no_nearby_candidate")
 
     def _resolve_nearby_candidates(self, query, chosen, allow_online, report_error):
         from math import hypot

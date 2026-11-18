@@ -37,6 +37,7 @@ from ..schemas.business import DecisionQuestion
 from ..schemas.catalog import Poi, normalize_city, project_poi_city
 from ..schemas.plan import without_lodging_summary
 from ..schemas.planning_data import DataIssue, PlanningDataBundle, PlanningDataRequest, PlaceQuery
+from ..schemas.validation import walking_limit_exceeded
 from .b_llm_client import DeepSeekClient, PlannerError
 from .planning_data_service import (
     PlanningDataService, SIGHTSEEING_CATEGORIES, normalized_name, is_required_visit_candidate, is_visitor_facility,
@@ -57,6 +58,12 @@ logger = logging.getLogger(__name__)
 UNVERIFIED_PREFIX = "待核实｜"
 COMPLETENESS_PREFIX = "待核实｜行程完整性："
 MEAL_PLACEHOLDER = "餐厅待选"
+# Local authority guidance identifies a route and boarding points, not a dated service.
+CHANGBAISHAN_YANJI_BUS = (
+    "长白山管委会曾公布北景区至延吉的旅游定制公交，路线涉及北景区游客集散中心和长白山站综合客运枢纽。"
+    "请向承运方确认出行当日是否开行、可上车站点、延吉下车点、班次、耗时和费用。"
+)
+CHANGBAISHAN_YANJI_BUS_SOURCE = "https://cnq.changbaishan.gov.cn/xwzx/gzdt/202509/t20250928_268420.html"
 # Keep catalog IDs visible in option labels for review. New decisions use
 # structured effects plus an explicitly confirmed option index for both B and
 # C. Marker parsing remains for the older provider's selection adapter only;
@@ -98,6 +105,39 @@ def _meal_reference_note(place):
 
 def _pending_key(node):
     return node.get("title"), normalize_city(node.get("city") or "")
+
+
+def _walking_repair_details(plan, problems, limit):
+    targets = {item.get("node_id") for item in problems
+               if item.get("code") == "walking_limit_exceeded" and item.get("severity") == "error"}
+    if not targets or limit is None:
+        return []
+    details = []
+    for day in plan.days:
+        nodes = {node.id: node for node in day.nodes}
+        for transfer in day.transfers:
+            if transfer.to_node_id not in targets:
+                continue
+            left, right = nodes.get(transfer.from_node_id), nodes.get(transfer.to_node_id)
+            if left is None or right is None:
+                continue
+            measured = [(option, walking_limit_exceeded(option.continuous_walking_minutes, option.walking_minutes, limit))
+                        for option in transfer.options if option.duration_minutes is not None]
+            excess = [option.continuous_walking_minutes for option, exceeds in measured if exceeds is True]
+            if not excess or not (len(excess) == len(measured) or any(
+                    exceeds is True and option is transfer.selected for option, exceeds in measured)):
+                continue
+            details.append({
+                "day": day.day,
+                "from": {"node_id": left.id, "poi_id": left.poi_id, "name": left.title},
+                "to": {"node_id": right.id, "poi_id": right.poi_id, "name": right.title},
+                "minimum_known_over_limit_walk_minutes": min(excess),
+                "known_within_limit": [{"mode": option.mode, "duration_minutes": option.duration_minutes,
+                                        "continuous_walking_minutes": option.continuous_walking_minutes,
+                                        "total_walking_minutes": option.walking_minutes}
+                                       for option, exceeds in measured if exceeds is False],
+            })
+    return details
 
 
 SYSTEM_PROMPT = (
@@ -655,13 +695,22 @@ class BPlanningProvider:
         for previous, following in zip(plan.days, plan.days[1:]):
             start = next((node for node in reversed(previous.nodes) if node.type in {"poi", "meal"}), None)
             stop = next((node for node in following.nodes if node.type in {"poi", "meal"}), None)
-            if start is None or stop is None or normalize_city(start.city) == normalize_city(stop.city):
+            if start is None or stop is None:
+                continue
+            cities = normalize_city(start.city), normalize_city(stop.city)
+            if cities[0] == cities[1]:
                 continue
             tail = previous.nodes[previous.nodes.index(start) + 1:]
             head = following.nodes[:following.nodes.index(stop)]
-            if not any(node.type == "intercity_transport" for node in tail + head):
-                plan.warnings.append(f"{COMPLETENESS_PREFIX}第{previous.day}天至第{following.day}天「{start.city} → {stop.city}」"
-                                     "跨城交通安排及费用待核实。请补充接驳方式、班次及费用。")
+            transfer = next((node for node in tail + head if node.type == "intercity_transport"), None)
+            leg = f"{COMPLETENESS_PREFIX}第{previous.day}天至第{following.day}天「{start.city} → {stop.city}」"
+            if cities == ("长白山", "延吉"):
+                if transfer is not None and transfer.poi_id is None and transfer.cost_status == "unknown":
+                    transfer.description = "已预留交通时段。" + CHANGBAISHAN_YANJI_BUS
+                plan.warnings.append(leg + "跨城交通已有资料待确认。" + CHANGBAISHAN_YANJI_BUS
+                                     + " 来源为长白山管委会，2025年9月28日。" + CHANGBAISHAN_YANJI_BUS_SOURCE)
+            elif transfer is None:
+                plan.warnings.append(leg + "跨城交通安排及费用待核实。请补充接驳方式、班次及费用。")
         for city in dict.fromkeys(normalize_city(stop.city) for stop in context.trip.cities):
             if city not in visit_cities:
                 plan.warnings.append(f"{COMPLETENESS_PREFIX}{self._missing_city_help(city, limits)}")
@@ -1456,6 +1505,15 @@ class BPlanningProvider:
         if not spec["pois"]:
             spec["pois"] = pois + pending
         spec["previous_plan"] = None  # DeepSeek repair receives the current draft separately.
+        walking_limit = spec["constraints"]["walking_limit_minutes"]
+        if blocked_transfers := _walking_repair_details(plan, problem, walking_limit):
+            spec["walking_repair"] = {
+                "walking_limit_minutes": walking_limit,
+                "transfers": blocked_transfers,
+                "action": "有步行上限内的已知交通方案时，为该方案预留实际耗时。否则调整地点顺序或替换非必去地点，"
+                          "避免继续相邻安排这两个地点。只延长接驳时间无法解决已经超出上限的连续步行。"
+                          "保留必去地点和已确认安排，不得编造接驳或把同一段步行拆成多个节点。",
+            }
         if any(item.get("code") == "budget_exceeded" for item in problem):
             spec["budget_repair"] = {
                 "current_included_cost_per_member": plan.estimated_cost_per_member,

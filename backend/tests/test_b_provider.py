@@ -9,6 +9,7 @@ from app.agents.review_agent import ReviewAgent
 from app.schemas import CityStop, Member, Plan, Trip
 from app.schemas.agent import ValidationIssue
 from app.schemas.business import DecisionQuestion, DecisionRecord, FeedbackRecord
+from app.schemas.plan import PlanTransfer, TimelineNode, TransferOption
 from app.schemas.preference import PreferenceRecord
 from app.services.b_llm_client import DeepSeekClient, PlannerError
 from app.services.b_planning_provider import (
@@ -404,6 +405,51 @@ def test_repair_uses_feedback_and_decisions():
         [ValidationIssue(code="budget_exceeded", severity="error", message="超预算")])
     assert captured["feedback"][0]["content"] == "希望少走路"
     assert "member_availability" in captured["constraints"]
+
+
+@pytest.mark.parametrize("has_transit", [False, True])
+def test_repair_supplies_sourced_route_conflict_and_walk_cap(has_transit):
+    captured = {}
+
+    class CapturePlanner(DeterministicPlanner):
+        def repair(self, spec, plan, issues):
+            captured.update(spec)
+            assert all("transfers" not in day for day in plan["days"])
+            return super().repair(spec, plan, issues)
+
+    first, second = POIS[:2]
+    ctx = context(preferences=[preference(walking_limit_minutes=60, must_visit=[first.id])])
+    provider = _provider(None, bind_run=False, planner=CapturePlanner())
+    draft = provider.generate(ctx)
+    draft.days[0].nodes = [
+        TimelineNode(id="from", poi_id=first.id, title=first.name, city=first.city, type="poi",
+                     start_time="09:00", end_time="10:00", description=""),
+        TimelineNode(id="to", poi_id=second.id, title=second.name, city=second.city, type="poi",
+                     start_time="10:00", end_time="11:00", description=""),
+    ]
+    options = [TransferOption(mode="walking", duration_minutes=62, walking_minutes=62)]
+    if has_transit:
+        options.extend([TransferOption(mode="driving"),
+                        TransferOption(mode="transit", duration_minutes=28, walking_minutes=17,
+                                       max_continuous_walking_minutes=8)])
+    draft.days[0].transfers = [PlanTransfer(from_node_id="from", to_node_id="to", from_title=first.name,
+                                            to_title=second.name, departure_time="10:00", options=options,
+                                            selected_mode="walking" if has_transit else None)]
+
+    issues = validate_plan(draft, ctx.trip, ctx.preferences)
+    assert any(issue.code == "walking_limit_exceeded" and issue.node_id == "to" for issue in issues)
+    result = provider.repair(ctx, draft, issues)
+    repair = captured["walking_repair"]
+    assert repair["walking_limit_minutes"] == 60
+    case, = repair["transfers"]
+    assert case["from"] == {"node_id": "from", "poi_id": first.id, "name": first.name}
+    assert case["to"] == {"node_id": "to", "poi_id": second.id, "name": second.name}
+    assert case["minimum_known_over_limit_walk_minutes"] == 62
+    assert case["known_within_limit"] == ([{"mode": "transit", "duration_minutes": 28,
+                                            "continuous_walking_minutes": 8, "total_walking_minutes": 17}]
+                                          if has_transit else [])
+    assert "替换非必去地点" in repair["action"] and "不得编造接驳" in repair["action"]
+    assert any(node.poi_id == first.id for day in result.days for node in day.nodes)
 
 
 def test_resolve_provider_modes(monkeypatch):

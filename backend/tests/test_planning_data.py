@@ -10,7 +10,10 @@ from app.repositories.sqlite_repository import SQLiteRepository
 from app.repositories.catalog_repository import CatalogRepository
 from app.repositories.planning_data_repository import PlanningDataRepository
 from app.schemas import Plan, PlanDay, TimelineNode
-from app.schemas.catalog import CatalogImport, Poi, OpeningRule, Route
+from app.schemas.catalog import (
+    CatalogImport, CHANGBAISHAN_CORE_MCT_ID, OpeningRule, Poi, Route,
+    YANJI_MUSEUM_AMAP_ID, YANJI_MUSEUM_MCT_ID,
+)
 from app.schemas.planning_data import PlaceQuery, PlanningDataRequest, LegQuery
 from app.services.amap_catalog import AmapCatalogClient, MapDataError
 from app.services.b_planning_provider import BPlanningProvider
@@ -391,6 +394,83 @@ def test_nearby_is_bounded_cached_and_does_not_claim_dietary_safety(repo):
     assert "饮食/过敏证据" in result["missing"]
     service.nearby("amap:B00001",allow_online=True)
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize("use_town_fallback", [False, True])
+def test_changbaishan_north_meals_use_reviewed_town_hub_and_distance(repo, use_town_fallback):
+    core = Poi(id=CHANGBAISHAN_CORE_MCT_ID, name="长白山景区", province="吉林", provider="mct", sources=poi().sources)
+    CatalogRepository(repo).import_catalog(CatalogImport(pois=[core]))
+    calls = []
+
+    def map_place(name, identifier, *, location="128.101,42.201", district="安图县", meal=False):
+        return raw(name, identifier, cityname="延边朝鲜族自治州", pname="吉林省", adname=district,
+                   location=location, type="餐饮服务" if meal else "生活服务",
+                   typecode="050100" if meal else "071500")
+
+    def handler(request):
+        calls.append(request.url.path)
+        assert request.url.params["city"] == "延边朝鲜族自治州"
+        if request.url.path.endswith("place/text"):
+            keyword = request.url.params["keywords"]
+            if keyword == "长白山北景区游客集散中心":
+                places = [map_place("长白山北景区游客中心", "MOUNTAIN-GATE")]
+                if not use_town_fallback:
+                    places.append(map_place(keyword, "NORTH-HUB"))
+            else:
+                assert use_town_fallback and keyword == "长白山传奇小镇"
+                places = [map_place(keyword, "NORTH-TOWN")]
+            return httpx.Response(200, json={"status": "1", "pois": places})
+        assert request.url.path.endswith("place/around")
+        assert request.url.params["radius"] == "1800" and request.url.params["location"] == "128.101000,42.201000"
+        return httpx.Response(200, json={"status": "1", "pois": [
+            map_place("山下测试餐馆", "NORTH-MEAL", meal=True),
+            map_place("其他县测试餐馆", "OUT-COUNTY", meal=True, district="和龙市"),
+            map_place("距离过远的测试餐馆", "OUT-DISTANCE", meal=True, location="128.245,42.245"),
+        ]})
+
+    service = PlanningDataService(repo, AmapCatalogClient("test", transport=httpx.MockTransport(handler)))
+    queries = [PlaceQuery(key="visit", query=core.name, city="长白山", selected_poi_id=core.id, required_fields=[]),
+               PlaceQuery(key="meal", query="餐厅", city="长白山", categories=["meal"], required_fields=[], nearby_place_keys=["visit"])]
+    request = PlanningDataRequest(visit_date=NOW.date(), places=queries, allow_online=True, max_requests=3)
+    result = service.prepare(request)
+    assert result.places[0].selected.longitude is None and result.places[0].selected.entrance_location is None
+    meal, = result.places[1].candidates
+    assert (meal.id, meal.city, meal.reference_cost_cny) == ("amap:NORTH-MEAL", "长白山", None)
+    assert any("山" in source.note and "集散中心" in source.note for source in meal.sources)
+    assert service.catalog.get_poi(meal.id).city == "延边朝鲜族自治州"
+    assert service.catalog.list_pois("延吉市", category="meal") == []
+    offline = service.prepare(request.model_copy(update={"allow_online": False}))
+    assert [p.id for p in offline.places[1].candidates] == [meal.id]
+    repeated = service.prepare(request)
+    assert repeated.external_requests == 0 and len(calls) == 2 + use_town_fallback
+
+
+@pytest.mark.parametrize("district", ["延吉市", "龙井市"])
+def test_yanji_museum_enrichment_requires_reviewed_provider_identity(repo, district):
+    official = Poi(id=YANJI_MUSEUM_MCT_ID, name="吉林省延边朝鲜族自治州延吉市延边博物馆景区",
+                   city="延边朝鲜族自治州", province="吉林", provider="mct", sources=poi().sources)
+    CatalogRepository(repo).import_catalog(CatalogImport(pois=[official]))
+
+    def handler(request):
+        assert request.url.path.endswith("place/detail") and request.url.params["id"] == YANJI_MUSEUM_AMAP_ID
+        details = raw("延边博物馆", YANJI_MUSEUM_AMAP_ID, cityname="延边朝鲜族自治州", pname="吉林省",
+                      adname=district, type="科教文化服务;博物馆", typecode="140100", location="129.423483,42.89038")
+        return httpx.Response(200, json={"status": "1", "pois": [details]})
+
+    service = PlanningDataService(repo, AmapCatalogClient("test", transport=httpx.MockTransport(handler)))
+    query = PlaceQuery(key="visit", query=official.name, city="延吉市", selected_poi_id=official.id, required_fields=[])
+    request = PlanningDataRequest(visit_date=NOW.date(), places=[query], allow_online=True)
+    result = service.prepare(request)
+    if district == "延吉市":
+        selected = result.places[0].selected
+        assert selected is not None and selected.name == official.name and selected.city == "延吉"
+        assert (selected.longitude, selected.latitude) == (129.423483, 42.89038)
+        assert service.data.canonical_id(f"amap:{YANJI_MUSEUM_AMAP_ID}") == official.id
+        assert service.prepare(request).external_requests == 0
+    else:
+        assert result.places[0].status == "unavailable"
+        assert service.catalog.get_poi(official.id).longitude is None
+        assert service.data.canonical_id(f"amap:{YANJI_MUSEUM_AMAP_ID}") == f"amap:{YANJI_MUSEUM_AMAP_ID}"
 
 
 def test_c_task_context_can_bind_a_evidence_and_publish_mock_plan(tmp_path, monkeypatch):

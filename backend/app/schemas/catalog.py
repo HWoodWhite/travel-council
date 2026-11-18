@@ -77,6 +77,7 @@ class Poi(CatalogModel):
     city: str | None = Field(default=None, min_length=1, max_length=40)
     province: str | None = Field(default=None, max_length=40)
     district: str | None = None
+    destination_scope: Literal["长白山"] | None = None
     category: Literal["attraction", "museum", "park", "meal", "hotel", "transport", "other"] = "attraction"
     address: str | None = Field(default=None, min_length=1, max_length=300)
     scenic_grade: Literal["3A", "4A", "5A"] | None = None
@@ -152,6 +153,15 @@ class Poi(CatalogModel):
 # The public MCT snapshot has a single exact core scenic-area record with no city.
 # This does not assign every POI containing “长白山” to one administrative city.
 CHANGBAISHAN_CORE_MCT_ID = "mct:0ca8fa732bcc65bd75584399"
+YANJI_MUSEUM_MCT_ID = "mct:449a8b12bd800cbe522f5b5e"
+YANJI_MUSEUM_AMAP_ID = "B05990MVFU"
+CHANGBAISHAN_NORTH_DISTRICTS = {"安图县", "池北区", "长白山保护开发区"}
+
+
+def is_changbaishan_north_map_poi(poi: Poi) -> bool:
+    return (poi.provider == "amap" and poi.province == "吉林"
+            and normalize_city(poi.city or "") in {"延边朝鲜族自治州", "长白山"}
+            and poi.district in CHANGBAISHAN_NORTH_DISTRICTS)
 
 
 def project_poi_city(poi: Poi, requested: str) -> Poi | None:
@@ -163,6 +173,8 @@ def project_poi_city(poi: Poi, requested: str) -> Poi | None:
     official = poi.id.startswith("mct:")
     if (stored == city
             or city == "长白山" and poi.id == CHANGBAISHAN_CORE_MCT_ID and poi.province == "吉林"
+            or city == "长白山" and poi.destination_scope == city and poi.category == "meal"
+            and is_changbaishan_north_map_poi(poi)
             or city == "延吉" and stored == "延边朝鲜族自治州" and poi.province == "吉林"
             and (official and "延吉市" in poi.name or poi.provider == "amap" and poi.district == "延吉市")
             or city == "西双版纳" and not stored and poi.province == "云南" and official

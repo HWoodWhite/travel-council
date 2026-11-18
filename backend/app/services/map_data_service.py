@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 
 from ..repositories.catalog_repository import CatalogRepository
 from ..repositories.planning_data_repository import PlanningDataRepository
-from ..schemas.catalog import CatalogImport, normalize_city
+from ..schemas.catalog import CatalogImport, YANJI_MUSEUM_AMAP_ID, YANJI_MUSEUM_MCT_ID, normalize_city
 from .amap_catalog import AmapCatalogClient, MapDataError
 
 CITY_QUERIES = {
@@ -20,6 +20,14 @@ CITY_QUERIES = {
 
 def matching_identity(local, mapped):
     """Unique exact name/known alias plus compatible geography; never fuzzy rank."""
+    if local.id == YANJI_MUSEUM_MCT_ID and mapped.provider_id == YANJI_MUSEUM_AMAP_ID:
+        # Official attraction-directory label and the mapped museum refer to the
+        # same museum in Yanji's sports precinct (吉林省文旅厅延边博物馆目录).
+        return (local.name == "吉林省延边朝鲜族自治州延吉市延边博物馆景区"
+                and local.province == mapped.province == "吉林" and mapped.provider == "amap"
+                and normalize_city(mapped.city or "") == "延边朝鲜族自治州" and mapped.district == "延吉市"
+                and mapped.category == "museum" and mapped.name == "延边博物馆")
+
     def normalized(value):
         return re.sub(r"[\s·•()（）,，\-—_]+", "", unicodedata.normalize("NFKC", value or "")).casefold()
     names = {normalized(n) for n in [local.name, *local.aliases]}

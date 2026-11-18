@@ -52,6 +52,11 @@ def _minutes(value: str) -> int:
     return parsed.hour * 60 + parsed.minute
 
 
+def _transfer_time_message(day, left, right, gap, duration):
+    return (f"第 {day} 天「{left} → {right}」只留了 {max(0, gap)} 分钟，"
+            f"已知路线需要 {duration} 分钟。请补足接驳时间或调整相邻安排。")
+
+
 def validate_plan(plan: Plan, trip=None, preferences=(), facts: ValidationFacts | None = None):
     """Costs are per person in one currency. Missing facts stay unverified.
 
@@ -82,10 +87,11 @@ def validate_plan(plan: Plan, trip=None, preferences=(), facts: ValidationFacts 
     for day in plan.days:
         if not day.nodes:
             issue("empty_day", f"第 {day.day} 天没有行程节点")
-        previous_end, previous_stop = None, None
+        previous_end, latest_activity, previous_stop = None, None, None
         unknown_legs = False
         transfer_edges = {(transfer.from_node_id, transfer.to_node_id) for transfer in day.transfers}
         verified_edges = set()
+        failed_transfer_edges = set()
         date = start_date + timedelta(days=day.day - 1) if start_date and 1 <= day.day <= 5 else None
         for node in day.nodes:
             if (walk := facts.node_walking_minutes.get(node.id)) is not None:
@@ -121,7 +127,8 @@ def validate_plan(plan: Plan, trip=None, preferences=(), facts: ValidationFacts 
             if end <= start:
                 issue("invalid_time_range", "节点结束时间必须晚于开始时间；跨日活动应拆成两天", node.id)
             if previous_end is not None and start < previous_end:
-                issue("schedule_overlap", "行程节点时间发生重叠", node.id)
+                issue("schedule_overlap", f"第 {day.day} 天「{latest_activity.title}」结束于 {latest_activity.end_time}，"
+                      f"与「{node.title}」的开始时间 {node.start_time} 重叠。", node.id)
             if node.type != "rest" or node.poi_id:
                 if previous_stop and (not previous_stop.poi_id or previous_stop.poi_id != node.poi_id):
                     edge = (previous_stop.id, node.id)
@@ -129,14 +136,17 @@ def validate_plan(plan: Plan, trip=None, preferences=(), facts: ValidationFacts 
                     if leg:
                         verified_edges.add(edge)
                         walking_checks.append((node.id, [(leg.max_continuous_walking_minutes, leg.walking_minutes)]))
-                        if start - previous_end < leg.duration_minutes:
-                            issue("insufficient_transfer_time", "相邻地点之间没有留够交通时间", node.id)
+                        gap = start - previous_end
+                        if gap < leg.duration_minutes:
+                            failed_transfer_edges.add(edge)
+                            issue("insufficient_transfer_time", _transfer_time_message(
+                                day.day, previous_stop.title, node.title, gap, leg.duration_minutes), node.id)
                     elif edge not in transfer_edges:
                         walking_checks.append((node.id, [(None, None)]))
                         unknown_legs = True
                 previous_stop = node
             if date:
-                intervals.append((date + timedelta(minutes=start), date + timedelta(minutes=end), node.id))
+                intervals.append((date + timedelta(minutes=start), date + timedelta(minutes=end), node))
                 if node.type in {"poi", "meal"}:
                     place = facts.places.get(node.poi_id or "")
                     windows = place.opening_hours.get(date.date().isoformat()) if place else None
@@ -147,10 +157,15 @@ def validate_plan(plan: Plan, trip=None, preferences=(), facts: ValidationFacts 
                         try:
                             inside = any(_minutes(a) <= start and end <= _minutes(b) for a, b in windows)
                             if not inside:
-                                issue("outside_opening_hours", "安排不在营业时间内", node.id)
+                                opening = "、".join(f"{a}–{b}" for a, b in windows)
+                                limit = f"已知营业时间为 {opening}" if opening else "当天已知关闭"
+                                issue("outside_opening_hours",
+                                      f"第 {day.day} 天「{node.title}」安排在 {node.start_time}–{node.end_time}，{limit}。",
+                                      node.id)
                         except ValueError:
                             issue("invalid_opening_hours", "营业时间数据格式有误", node.id)
-            previous_end = max(previous_end, end) if previous_end is not None else end
+            if previous_end is None or end > previous_end:
+                previous_end, latest_activity = end, node
         # Online route estimates may not qualify as verified ValidationFacts,
         # but a known duration still constrains the schedule. Never downgrade
         # a known conflict to a missing-data warning.
@@ -177,8 +192,10 @@ def validate_plan(plan: Plan, trip=None, preferences=(), facts: ValidationFacts 
                     unknown_legs = True
             durations = [option.duration_minutes for option in options
                          if option is not None and option.duration_minutes is not None]
-            if durations and min(durations) > gap:
-                issue("insufficient_transfer_time", "相邻地点之间没有留够交通时间", transfer.to_node_id)
+            edge = (transfer.from_node_id, transfer.to_node_id)
+            if durations and min(durations) > gap and edge not in failed_transfer_edges:
+                issue("insufficient_transfer_time", _transfer_time_message(
+                    day.day, day.nodes[left].title, day.nodes[right].title, gap, min(durations)), transfer.to_node_id)
         if trip and unknown_legs:
             issue("transport_unverified", f"第 {day.day} 天部分交通耗时、步行量缺少数据", severity="warning")
 
@@ -188,8 +205,12 @@ def validate_plan(plan: Plan, trip=None, preferences=(), facts: ValidationFacts 
         start_at = start_date + timedelta(minutes=_minutes(trip.start_time))
         end_at = datetime.strptime(trip.end_date, "%Y-%m-%d") if trip.end_date else start_date + timedelta(days=trip.days - 1)
         end_at += timedelta(minutes=_minutes(trip.end_time or "23:59"))
-        if any(a < start_at or b > end_at for a, b, _ in intervals):
-            issue("outside_trip_window", "行程超出旅行开始或结束时间")
+        for a, b, node in intervals:
+            if a < start_at or b > end_at:
+                day_number = (a.date() - start_at.date()).days + 1
+                bound = f"旅行开始时间为 {trip.start_time}" if a < start_at else f"旅行结束时间为 {trip.end_time or '23:59'}"
+                issue("outside_trip_window",
+                      f"第 {day_number} 天「{node.title}」安排在 {node.start_time}–{node.end_time}，{bound}。", node.id)
     for pref in preferences:
         if not pref.submitted:
             continue

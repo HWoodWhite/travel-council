@@ -6,7 +6,7 @@ import re
 from time import monotonic
 from zoneinfo import ZoneInfo
 
-from ..schemas.catalog import Poi, normalize_city
+from ..schemas.catalog import CHANGBAISHAN_CORE_MCT_ID, Poi, normalize_city
 from ..schemas.planning_data import PlaceQuery, PlaceResolution, PlanningDataRequest
 from .itinerary_logistics import has_coordinates
 from .opening_service import opening_for_date
@@ -186,7 +186,8 @@ def expand_candidates(context, request, bundle, catalog, supply, constraints):
         pool = _city_pool(catalog, city, constraints["avoid"])
         region_goal = min(3, ceil(len(city_days) / 2))
         anchors = _anchors(seeds, pool, region_goal, interest_votes)
-        if not anchors and allowance > 0 and request.allow_online and _within_deadline(context):
+        north_slope = city == "长白山" and any(seed.id == CHANGBAISHAN_CORE_MCT_ID for seed in seeds)
+        if not anchors and not north_slope and allowance > 0 and request.allow_online and _within_deadline(context):
             data = supply(context, PlanningDataRequest(visit_date=request.visit_date, revision=4, allow_online=True,
                 max_requests=min(2, allowance), places=[PlaceQuery(key="city-visits", city=city, query="风景名胜",
                                                     categories=list(SIGHTSEEING_CATEGORIES), required_fields=[])]))
@@ -249,7 +250,10 @@ def expand_candidates(context, request, bundle, catalog, supply, constraints):
             nearby_meals = list(local.get(area, {}).get("meal", []))
             if anchor:
                 nearby_meals.extend(p for p in base_meals if _meters(p, anchor) <= 1800)
-            regions.append({"city": city, "anchor": anchor.name if anchor else city,
+            elif north_slope:
+                nearby_meals.extend(p for p in base_meals if getattr(p, "destination_scope", None) == city)
+            region_name = anchor.name if anchor else "北景区游客集散中心附近（山下用餐）" if north_slope else city
+            regions.append({"city": city, "anchor": region_name,
                             "must_visit_ids": [i for i in anchor_seeds if i in required_ids], "recommended_ids": chosen,
                             "meal_ids": list(dict.fromkeys(p.id for p in nearby_meals))[:4]})
     return expanded, {"daily_visit_capacity": days, "regions": regions, "source_limits": sources}
