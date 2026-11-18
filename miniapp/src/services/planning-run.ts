@@ -47,6 +47,8 @@ function validCommand(value: unknown): value is RunRequest {
   return isRecord(value) && typeof value.request_id === 'string'
     && value.request_id.length >= 8 && value.request_id.length <= 80
     && value.expected_version === 0 && typeof value.force === 'boolean'
+    && (value.expected_member_submissions === undefined || isRecord(value.expected_member_submissions)
+      && Object.values(value.expected_member_submissions).every((submitted) => typeof submitted === 'boolean'))
 }
 
 function validRun(value: unknown, tripId: string): value is RunView {
@@ -171,14 +173,17 @@ export function createPlanningRunSession(scope: PlanningScope, dependencies: Pla
     remember()
   }
 
-  function startCommand(force = false, afterDecisions = false): Promise<RunView | null> {
+  function startCommand(force = false, expectedMemberSubmissions?: RunRequest['expected_member_submissions'], afterDecisions = false): Promise<RunView | null> {
     if (disposed) return Promise.resolve(null)
     if (submission) return submission
     if (refreshPromise) return Promise.resolve(null)
     if (isPlanningRunActive(state.run)) return Promise.resolve(state.run)
     // Decisions and completed V1 cannot be resumed by silently starting a new V1.
     if (state.run?.status === 'completed' || (state.run?.status === 'waiting_for_organizer' && !afterDecisions)) return Promise.resolve(state.run)
-    const command = state.pendingRequest || { request_id: createRequestId(), expected_version: 0, force }
+    const command = state.pendingRequest || {
+      request_id: createRequestId(), expected_version: 0, force,
+      ...(expectedMemberSubmissions && { expected_member_submissions: { ...expectedMemberSubmissions } }),
+    }
     if (!validCommand(command) || !scope.tripId || !scope.userId) {
       update({ error: '请先登录并确认当前旅行后再生成。' })
       return Promise.resolve(null)
@@ -208,15 +213,15 @@ export function createPlanningRunSession(scope: PlanningScope, dependencies: Pla
     return submission
   }
 
-  function start(force = false): Promise<RunView | null> {
-    return continuation || startCommand(force)
+  function start(force = false, expectedMemberSubmissions?: RunRequest['expected_member_submissions']): Promise<RunView | null> {
+    return continuation || startCommand(force, expectedMemberSubmissions)
   }
 
-  function continueAfterDecisions(force = false): Promise<RunView | null> {
+  function continueAfterDecisions(force = false, expectedMemberSubmissions?: RunRequest['expected_member_submissions']): Promise<RunView | null> {
     if (disposed || !active || refreshPromise) return Promise.resolve(null)
     if (continuation) return continuation
     if (submission) return submission
-    if (state.pendingRequest) return startCommand(force)
+    if (state.pendingRequest) return startCommand(force, expectedMemberSubmissions)
     if (isPlanningRunActive(state.run) || state.run?.status === 'completed') return Promise.resolve(null)
     stopTimer()
     update({ busy: true, error: '' })
@@ -233,7 +238,7 @@ export function createPlanningRunSession(scope: PlanningScope, dependencies: Pla
         if (!latestDecisions.length || latestDecisions.some((decision) => decision.status !== 'confirmed')) {
           throw new Error('请先查看并确认全部协商解读，再继续生成。')
         }
-        return await startCommand(force, true)
+        return await startCommand(force, expectedMemberSubmissions, true)
       } catch (error) {
         update({ error: error instanceof Error ? error.message : '暂时无法确认协商状态，请刷新后重试。' })
         return null

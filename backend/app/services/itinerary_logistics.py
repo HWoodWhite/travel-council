@@ -4,8 +4,10 @@ from math import ceil, cos, hypot, radians
 import re
 from time import monotonic
 
+from ..schemas.catalog import project_poi_city
 from ..schemas.plan import PlanTransfer, TransferOption
 from ..schemas.planning_data import LegQuery, PlaceQuery, PlanningDataRequest
+from ..schemas.validation import walking_limit_exceeded
 from .opening_service import opening_for_date
 
 
@@ -35,7 +37,8 @@ def has_coordinates(poi):
 
 
 def lookup_place(catalog, node):
-    return catalog.get_poi(node.poi_id) if node.poi_id else None
+    poi = catalog.get_poi(node.poi_id) if node.poi_id else None
+    return project_poi_city(poi, node.city) if poi is not None else None
 
 
 def endpoint(key, poi, day):
@@ -120,18 +123,19 @@ def _options(context, supply, endpoints, service_day, leave, modes, limit, offli
             cost = ceil(members / 4) * vehicle / members if vehicle is not None else None
             note = "打车参考，每车最多 4 人并按小队人数均摊；实际车费和用车条件待核实"
         options[mode] = TransferOption(mode=mode, duration_minutes=route.duration_minutes,
-            walking_minutes=route.walking_minutes, reference_cost_per_member_cny=round(cost, 2) if cost is not None else None,
+            walking_minutes=route.walking_minutes,
+            max_continuous_walking_minutes=getattr(route, "max_continuous_walking_minutes", None),
+            reference_cost_per_member_cny=round(cost, 2) if cost is not None else None,
             taxi_cost_per_vehicle_cny=vehicle, note=note)
     quota_exhausted = any(getattr(issue, "code", None) == "project_budget" for issue in issues.values())
     return [options[mode] for mode in MODES if mode in options], data.external_requests, quota_exhausted
 
 
-def _rank(option, gap, remaining_cost, remaining_walk):
+def _rank(option, gap, remaining_cost, walking_status):
     duration = option.duration_minutes
-    walk = option.walking_minutes
     cost = option.reference_cost_per_member_cny
     return (
-        remaining_walk is not None and walk is not None and walk > remaining_walk,
+        {False: 0, None: 1, True: 2}[walking_status],
         remaining_cost is not None and cost is not None and cost > remaining_cost,
         0 if option.mode == "walking" and duration <= 20 else 1 if option.mode == "transit" else 2 if option.mode == "driving" else 3,
         max(0, duration - gap),
@@ -161,7 +165,7 @@ def _day_pairs(day, catalog):
     pairs = []
     previous, rest = None, None
     for index, node in enumerate(day.nodes):
-        if node.type == "rest":
+        if node.type == "rest" and not node.poi_id:
             rest = node
             continue
         left, previous = previous, node
@@ -203,7 +207,7 @@ def _mode_order(endpoints, internal):
     return ("transit", "driving", "walking")
 
 
-def _plan_transfers(context, plan, catalog, supply, constraints, map_requests_available):
+def _plan_transfers(context, plan, catalog, supply, constraints, map_requests_available, *, online):
     first = date.fromisoformat(context.trip.start_date)
     remaining_cost = constraints["budget_per_member"]
     if remaining_cost is not None:
@@ -217,7 +221,7 @@ def _plan_transfers(context, plan, catalog, supply, constraints, map_requests_av
     days = [day for day in plan.days if 1 <= day.day <= context.trip.days]
     pairs_by_day = [_day_pairs(day, catalog) for day in days]
     remaining_pairs = sum(pair[-1] is not None for pairs in pairs_by_day for pair in pairs)
-    walking_left = [constraints["walking_limit_minutes"]] * len(days)
+    walking_limit = constraints["walking_limit_minutes"]
     warnings_by_day = [[] for day in days]
     # Only queryable legs advance a day's round. Within-day ordering still
     # matters because an earlier leg can shift the next transit departure.
@@ -241,7 +245,9 @@ def _plan_transfers(context, plan, catalog, supply, constraints, map_requests_av
             internal = same_site(*endpoints)
             modes = _mode_order(endpoints, internal)
             offline_reason = None
-            if remaining_requests <= 0:
+            if not online:
+                offline_reason = "本地目录没有当前日期及时段的有效路线，可联网后重试或手工核对"
+            elif remaining_requests <= 0:
                 offline_reason = PROJECT_ROUTE_LIMIT_NOTICE if quota_limited else "本次路线比较外部请求预算已用完"
             elif monotonic() >= external_deadline:
                 offline_reason = "本次路线比较时间预算已用完"
@@ -255,17 +261,18 @@ def _plan_transfers(context, plan, catalog, supply, constraints, map_requests_av
             quota_limited |= quota_exhausted
             summary.options = options
             gap = minutes(node.start_time) - departure
-            remaining_walk = walking_left[day_index]
-            available = sorted((o for o in options if o.duration_minutes is not None),
-                               key=lambda o: _rank(o, gap, remaining_cost, remaining_walk))
+            available = [(option, False if walking_limit is None else walking_limit_exceeded(
+                option.continuous_walking_minutes, option.walking_minutes, walking_limit))
+                for option in options if option.duration_minutes is not None]
+            available.sort(key=lambda item: _rank(item[0], gap, remaining_cost, item[1]))
             if internal:
                 # Roads to a scenic area's entrances do not prove that its
                 # internal exhibition can be reached by taxi/public transit.
                 note = "同一场所内移动，仅比较步行；园内通道和无障碍条件仍需确认"
                 walking = options[0]
                 walking.note = f"{note}；{walking.note}" if walking.note else note
-            for option in available:
-                if remaining_walk is not None and option.walking_minutes is not None and option.walking_minutes > remaining_walk:
+            for option, walking_status in available:
+                if walking_status is True:
                     continue
                 delta = max(0, option.duration_minutes - gap)
                 changes = _shift_suffix(context, catalog, day, index, delta, service_day)
@@ -277,11 +284,11 @@ def _plan_transfers(context, plan, catalog, supply, constraints, map_requests_av
                 summary.adjusted_minutes = delta
                 if remaining_cost is not None and option.reference_cost_per_member_cny is not None:
                     remaining_cost -= option.reference_cost_per_member_cny
-                if remaining_walk is not None and option.walking_minutes is not None:
-                    walking_left[day_index] -= option.walking_minutes
-                summary.requires_review = option.reference_cost_per_member_cny is None
-                if summary.requires_review:
+                summary.requires_review = option.reference_cost_per_member_cny is None or walking_status is None
+                if option.reference_cost_per_member_cny is None:
                     warnings.append(f"{ROUTE_NOTICE}{label}{MODE_LABELS[option.mode]}费用待核实，未计入当前合计。")
+                if walking_status is None:
+                    warnings.append(f"{ROUTE_NOTICE}{label}单次连续步行时长待核实。")
                 break
             if not summary.selected_mode:
                 summary.requires_review = True
@@ -289,7 +296,7 @@ def _plan_transfers(context, plan, catalog, supply, constraints, map_requests_av
                           if internal else "未获得可用路线" if not available else "在营业时间、步行上限或结束时间内无法自动排入现有方案")
                 reasons = list(dict.fromkeys(o.note for o in options if o.duration_minutes is None and o.note))
                 details = ("（" + "；".join(reasons) + "）") if not available and reasons else ""
-                warnings.append(f"{ROUTE_NOTICE}{label}{reason}{details}，交通待核实。")
+                warnings.append(f"{ROUTE_NOTICE}{label}{reason}{details}，交通耗时及费用待核实。")
     for warnings in warnings_by_day:
         plan.warnings.extend(warnings)
     plan.estimated_cost_per_member = round(sum(n.estimated_cost for d in plan.days for n in d.nodes)
@@ -322,7 +329,7 @@ def add_logistics(context, plan, catalog, supply, constraints, online, *, map_re
                 if not placeholder:
                     retained.append(node)
             day.nodes = retained
-        _plan_transfers(context, plan, catalog, supply, constraints, map_requests_available)
+    _plan_transfers(context, plan, catalog, supply, constraints, map_requests_available, online=online)
     return plan
 
 

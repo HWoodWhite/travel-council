@@ -26,6 +26,7 @@ export interface TransferOption {
   mode: TravelMode
   duration_minutes: number | null
   walking_minutes: number | null
+  max_continuous_walking_minutes?: number | null
   reference_cost_per_member_cny: number | null
   taxi_cost_per_vehicle_cny: number | null
   note: string | null
@@ -67,11 +68,21 @@ export interface Plan {
   days: PlanDay[]
 }
 
+export interface FeedbackNodeAnchor {
+  node_id: string
+  day: number
+  date: string | null
+  title: string
+  start_time: string
+  end_time: string
+}
+
 export interface PlanResponse {
   trip_id: string
   version: number
   plan: Plan
   manual_revision: number
+  original_feedback_nodes?: FeedbackNodeAnchor[] | null
 }
 
 export type PlanListResponse = PlanResponse

@@ -1,5 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from hashlib import sha256
 from threading import Event
 from uuid import uuid4
 
@@ -37,6 +38,28 @@ class TestPlanner:
 
     def interpret(self, question, content):
         return "已解读：" + content
+
+
+def test_published_plan_keeps_scoped_missing_evidence_warnings(monkeypatch):
+    source_warnings = [
+        "待核实｜行程完整性：第1天有餐厅待选。请核对营业时间及参考费用。",
+        "待核实｜行程交通：第1天「博物馆 → 公园」项目高德路线查询额度已用完，交通及费用待核实。",
+        "待核实｜费用待核实，未计入当前合计：旧费用备注。",
+    ]
+
+    class DraftPlanner(TestPlanner):
+        def generate(self, context):
+            plan = super().generate(context)
+            plan.warnings = source_warnings[:]
+            return plan
+
+    monkeypatch.setattr(business_service, "provider", DraftPlanner())
+    trip, [(owner, _)] = room()
+    assert start(trip, owner)["status"] == "completed"
+    published = plan_for(trip, owner)
+    assert all(warning in published["warnings"] for warning in source_warnings[:2])
+    assert source_warnings[-1] not in published["warnings"]
+    assert published["budget_status"] == "undetermined"
 
 
 @pytest.fixture(autouse=True)
@@ -238,6 +261,58 @@ def test_full_v1_v2_v3_confirm_and_manual_flow():
     assert len(client.get(base + "/plans/versions", headers=owner_h).json()["versions"]) == 3
 
 
+def test_manual_edits_keep_original_node_feedback_context(monkeypatch, provider):
+    generate = provider.generate
+
+    def original_plan(context):
+        plan = generate(context)
+        plan.days[0].nodes[0].description = "餐饮候选；饮食要求（PRIVATE-LEGACY-ANCHOR）尚未核实，请向餐馆确认后再决定是否用餐。"
+        return plan
+
+    monkeypatch.setattr(provider, "generate", original_plan)
+    trip, [(owner_h, _), (member_h, _)] = room(2)
+    base = f"/api/trips/{trip['id']}"
+    assert start(trip, owner_h)["status"] == "completed"
+    original = client.get(base + "/plans", headers=owner_h).json()
+    assert original["original_feedback_nodes"] is None
+    plan = original["plan"]
+    for headers, content in [(owner_h, "房主的记录"), (member_h, "成员的记录")]:
+        response = client.post(base + "/feedback", headers=headers, json={
+            "plan_id": plan["id"], "decision": "accept", "node_id": "n1", "content": content,
+        })
+        assert response.status_code == 200, response.text
+    preview = client.get(base + "/confirmation-preview", headers=owner_h).json()
+    assert client.post(base + "/confirm", headers=owner_h, json={
+        "plan_id": plan["id"], "acknowledged_warnings": True, "warnings_token": preview["warnings_token"],
+    }).status_code == 200
+
+    original_nodes = [{"node_id": "n1", "day": 1, "date": "2099-01-01", "title": "博物馆",
+                       "start_time": "10:00", "end_time": "11:00"}]
+    for revision, node_id in enumerate(["n1", "replacement"]):
+        plan["days"][0]["nodes"][0].update(id=node_id, title="新展览", start_time="13:00", end_time="14:00")
+        saved = client.put(base + "/plans/current", headers=owner_h, json={
+            "plan_id": plan["id"], "plan": plan, "expected_manual_revision": revision,
+        })
+        assert saved.status_code == 200, saved.text
+        plan = saved.json()["plan"]
+        assert plan["days"][0]["nodes"][0]["id"] == node_id
+        current = client.get(base + "/plans", headers=member_h)
+        assert current.json()["original_feedback_nodes"] == original_nodes
+        assert "PRIVATE-LEGACY-ANCHOR" not in current.text
+
+    assert client.get(base + "/feedback/me", headers=member_h).json()["node_id"] == "n1"
+    assert client.get(base + "/feedback", headers=member_h).status_code == 403
+    summary = client.get(base + "/feedback", headers=owner_h).json()
+    assert [record["node_id"] for record in summary["feedback"]] == ["n1", "n1"]
+    outsider, _ = login()
+    assert client.get(base + "/plans", headers=outsider).status_code == 403
+
+    with business_service.store.transaction(trip["id"]) as (_, state):
+        state.manual_history.pop(0)
+    current = client.get(base + "/plans", headers=member_h)
+    assert current.json()["original_feedback_nodes"] is None
+
+
 def test_feedback_privacy_node_validation_and_version_isolation():
     trip, [(headers, user)] = room()
     base = f"/api/trips/{trip['id']}"
@@ -266,6 +341,9 @@ def test_pending_preferences_and_frozen_membership():
     body = {"request_id": str(uuid4())}
     assert client.post(base + "/planning-runs", headers=headers, json=body).status_code == 409
     body["force"] = True
+    unchecked = client.post(base + "/planning-runs", headers=headers, json=body)
+    assert unchecked.status_code == 409 and unchecked.json()["detail"]["code"] == "preferences_confirmation_required"
+    body["expected_member_submissions"] = {user.id: False}
     assert client.post(base + "/planning-runs", headers=headers, json=body).status_code == 202
     assert client.put(base + "/preferences/me", headers=headers, json={"submitted": False}).status_code == 409
     other, _ = login()
@@ -273,6 +351,48 @@ def test_pending_preferences_and_frozen_membership():
     assert client.post(base + "/dissolve", headers=headers).status_code == 200
     assert client.post(base + "/planning-runs", headers=headers, json={"request_id": str(uuid4())}).status_code == 409
     assert client.post("/api/trips/join", headers=other, json={"invite_code": trip["invite_code"], "nickname": "晚到"}).status_code == 409
+
+
+@pytest.mark.parametrize("change", ["join", "submit", "replace"])
+def test_force_generate_rechecks_the_confirmed_member_snapshot_before_creating_a_run(change):
+    trip, [(owner_headers, _), (member_headers, member), _] = room(members=3, submitted=False)
+    base = f"/api/trips/{trip['id']}"
+    assert client.put(base + "/preferences/me", headers=owner_headers, json={
+        "budget": 500, "pace": "balanced", "submitted": True,
+    }).status_code == 200
+
+    def submissions():
+        return {m["id"]: m["submitted"] for m in client.get(base, headers=owner_headers).json()["members"]}
+
+    confirmed = submissions()
+    if change == "submit":
+        assert client.put(base + "/preferences/me", headers=member_headers, json={
+            "budget": 500, "pace": "balanced", "submitted": True,
+        }).status_code == 200
+    else:
+        if change == "replace":
+            assert client.delete(base + f"/members/{member.id}", headers=owner_headers).status_code == 200
+        new_headers, _ = login()
+        assert client.post("/api/trips/join", headers=new_headers, json={
+            "invite_code": trip["invite_code"], "nickname": "新成员",
+        }).status_code == 200
+    current = submissions()
+    if change == "replace":
+        assert len(confirmed) == len(current) and sum(confirmed.values()) == sum(current.values())
+
+    start_url = base + "/planning-runs"
+    body = {"request_id": str(uuid4()), "force": True, "expected_member_submissions": confirmed}
+    stale = client.post(start_url, headers=owner_headers, json=body)
+    assert stale.status_code == 409 and stale.json()["detail"]["code"] == "preferences_changed"
+    assert client.get(start_url + "/latest", headers=owner_headers).json() is None
+    valid = {**body, "request_id": str(uuid4()), "expected_member_submissions": current}
+    accepted = client.post(start_url, headers=owner_headers, json=valid)
+    assert accepted.status_code == 202
+    run_id = accepted.json()["id"]
+    frozen = business_service.store.get_input_snapshot(trip["id"], run_id)
+    assert set(frozen["missing_member_ids"]) == {member_id for member_id, submitted in current.items() if not submitted}
+    retry = {**valid, "expected_member_submissions": dict(reversed(list(current.items())))}
+    assert client.post(start_url, headers=owner_headers, json=retry).json()["id"] == run_id
 
 
 def test_idempotency_and_concurrent_start():
@@ -293,6 +413,141 @@ def test_idempotency_and_concurrent_start():
     with pytest.raises(BusinessError) as error:
         business_service.start_run(trip["id"], user, payload.model_copy(update={"force": True}))
     assert error.value.detail["code"] == "idempotency_conflict"
+
+
+def test_already_accepted_force_request_replays_after_the_confirmation_protocol_upgrade():
+    trip, [(_, user)] = room(submitted=False)
+    request_id = str(uuid4())
+    run = business_service.start_run(trip["id"], user, RunRequest(
+        request_id=request_id, force=True, expected_member_submissions={user.id: False},
+    ))
+    legacy_body = f'{{"request_id":"{request_id}","expected_version":0,"force":true}}'
+    with business_service.store.transaction(trip["id"]) as (_, state):
+        state.runs[run.id].fingerprint = sha256(("generate" + legacy_body).encode()).hexdigest()
+    repeated = business_service.start_run(trip["id"], user, RunRequest(request_id=request_id, force=True))
+    assert repeated.id == run.id
+
+
+def test_affected_members_see_and_acknowledge_only_their_structured_place_effects(monkeypatch, provider):
+    from app.repositories.catalog_repository import CatalogRepository
+    from app.schemas.catalog import CatalogImport, Poi
+    trip, [(owner, _), (visitor, _), (avoider, _), (uninvolved, _)] = room(4)
+    base = f"/api/trips/{trip['id']}"
+    for headers, fields in [(visitor, {"must_visit": ["旧城区别称"]}), (avoider, {"avoid": ["我想避开的别称"]})]:
+        assert client.put(base + "/preferences/me", headers=headers, json={
+            "budget": 500, "pace": "balanced", "submitted": True, **fields,
+        }).status_code == 200
+    CatalogRepository(sqlite_repository).import_catalog(CatalogImport(pois=[Poi(
+        id="decision-safe-poi", name="公开地点名称", city="广州",
+        sources=[{"url": "https://example.com/poi", "checked_on": "2026-11-18", "note": "测试地点"}],
+    )]))
+    original_generate = provider.generate
+
+    def generate(context):
+        if not context.decisions:
+            return [DecisionQuestion(
+                question="不可投影的全队原文", kind="hard_conflict", options=["不同成员资料甲", "不同成员资料乙"],
+                option_effects=[
+                    {"replace_must_visit": {"旧城区别称": "decision-safe-poi"}, "waive_avoid": ["我想避开的别称"]},
+                    {"waive_must_visit": ["旧城区别称"]},
+                ],
+            )]
+        plan = original_generate(context)
+        plan.days[0].nodes[0].poi_id = "decision-safe-poi"
+        plan.days[0].nodes[0].title = "公开地点名称"
+        return plan
+
+    monkeypatch.setattr(provider, "generate", generate)
+    assert start(trip, owner)["status"] == "waiting_for_organizer"
+    route = base + "/decisions"
+    mine = route + "/mine"
+    pending = client.get(mine, headers=visitor).json()[0]
+    assert pending["effects"][0]["outcome"] == "pending"
+    assert client.get(mine, headers=uninvolved).json() == []
+    outsider, _ = login()
+    assert client.get(mine, headers=outsider).status_code == 403
+    assert client.get(route, headers=visitor).status_code == 403
+    decision = client.get(route, headers=owner).json()[0]
+    decision_route = route + "/" + decision["id"]
+    submitted = client.post(decision_route + "/consensus", headers=owner, json={
+        "request_id": str(uuid4()), "expected_revision": 0, "selected_option_index": 0, "content": "不共享的协商文字",
+    })
+    assert submitted.status_code == 202
+    decision = client.get(route, headers=owner).json()[0]
+    command = {"expected_revision": decision["revision"], "acknowledged": True}
+    ack_route = decision_route + "/acknowledge"
+    assert client.post(ack_route, headers=visitor, json=command).status_code == 409
+    assert client.post(decision_route + "/confirm", headers=owner, json=command).status_code == 200
+    member_view = client.get(mine, headers=visitor).json()[0]
+    assert set(member_view) == {"id", "target_version", "revision", "status", "effects", "acknowledged"}
+    assert member_view["effects"] == [{"requirement": "must_visit", "term": "旧城区别称",
+                                      "outcome": "place_selected", "place": "公开地点名称", "city": "广州"}]
+    assert client.get(mine, headers=avoider).json()[0]["effects"] == [
+        {"requirement": "avoid", "term": "我想避开的别称", "outcome": "waived", "place": None, "city": None},
+    ]
+    assert client.post(ack_route, headers=uninvolved, json=command).status_code == 404
+    assert client.post(ack_route, headers=visitor, json={**command, "expected_revision": 99}).status_code == 409
+    assert client.post(ack_route, headers=visitor, json=command).json()["acknowledged"] is True
+    assert client.post(ack_route, headers=visitor, json=command).json()["acknowledged"] is True
+    assert client.get(mine, headers=avoider).json()[0]["acknowledged"] is False
+    assert start(trip, owner)["status"] == "completed"
+    assert client.get(mine, headers=visitor).json()[0]["acknowledged"] is True
+
+
+def test_rejoin_application_stays_pending_until_v1_is_published(monkeypatch, provider):
+    trip, [(owner, owner_user), (member_headers, member)] = room(2)
+    base = f"/api/trips/{trip['id']}"
+    join_data = {"invite_code": trip["invite_code"], "nickname": "重新加入的成员"}
+    assert client.delete(base + f"/members/{member.id}", headers=owner).status_code == 200
+    assert client.post("/api/trips/join", headers=member_headers, json=join_data).json()["status"] == "pending"
+    path = base + "/join-requests"
+    decision_path = path + f"/{member.id}?approve=true"
+    first = client.get(path, headers=owner).json()[0]
+    assert first["status"] == "pending"
+    assert client.post("/api/trips/join", headers=member_headers, json=join_data).json()["status"] == "pending"
+    assert client.get(path, headers=owner).json() == [first]
+
+    original_generate = provider.generate
+
+    def fail(_):
+        raise ValueError("测试首次生成失败")
+
+    monkeypatch.setattr(provider, "generate", fail)
+    run = business_service.start_run(trip["id"], owner_user, RunRequest(request_id=str(uuid4())))
+    assert client.get(path, headers=owner).json() == []
+    assert client.get(path + "?include_resolved=true", headers=owner).json() == [first]
+    assert client.post("/api/trips/join", headers=member_headers, json=join_data).json()["status"] == "pending"
+    assert client.post(decision_path, headers=owner).status_code == 409
+    business_service.execute_run(trip["id"], run.id)
+    assert business_service.get_run(trip["id"], run.id, owner_user).status == "failed"
+    assert client.get(path, headers=owner).json() == [first]
+    monkeypatch.setattr(provider, "generate", original_generate)
+    assert start(trip, owner)["status"] == "completed"
+    assert client.get(path, headers=owner).json() == []
+    assert client.get(path + "?include_resolved=true", headers=owner).json() == [{**first, "status": "expired"}]
+    assert sqlite_repository.get_join_request(trip["id"], member.id)["status"] == "expired"
+    assert client.post(decision_path, headers=owner).status_code == 409
+    expired = client.post("/api/trips/join", headers=member_headers, json=join_data)
+    assert expired.status_code == 409 and "申请已过期" in expired.json()["detail"]
+
+
+def test_voluntary_leave_before_v1_requires_a_new_join_approval_and_respects_active_run():
+    trip, [(owner, owner_user), (member_headers, member)] = room(2)
+    base = f"/api/trips/{trip['id']}"
+    leave = base + "/membership"
+    assert client.delete(leave, headers=owner).status_code == 409
+    run = business_service.start_run(trip["id"], owner_user, RunRequest(request_id=str(uuid4())))
+    assert client.delete(leave, headers=member_headers).json()["detail"]["code"] == "run_in_progress"
+    assert sqlite_repository.has_membership(trip["id"], member.id)
+    assert business_service.get_run(trip["id"], run.id, owner_user).status == "pending"
+    other, [(_owner, _), (other_headers, other_member)] = room(2)
+    other_base = f"/api/trips/{other['id']}"
+    assert client.delete(other_base + "/membership", headers=other_headers).status_code == 204
+    assert client.delete(other_base + "/membership", headers=other_headers).status_code == 204
+    assert sqlite_repository.get_preference(other["id"], other_member.id) is None
+    assert client.post("/api/trips/join", headers=other_headers, json={
+        "invite_code": other["invite_code"], "nickname": "想重新加入",
+    }).json()["status"] == "pending"
 
 
 def test_dissolve_discards_late_worker_result(monkeypatch, provider):

@@ -11,6 +11,7 @@ from ..schemas.planning_data import PlaceQuery, PlaceResolution, PlanningDataReq
 from .itinerary_logistics import has_coordinates
 from .opening_service import opening_for_date
 from .planning_data_service import PlanningDataService, SIGHTSEEING_CATEGORIES, is_sightseeing_candidate, normalized_name
+from .planning_preflight import group_availability
 
 
 AREA_RADIUS_METERS = 4500
@@ -29,15 +30,7 @@ def daily_visit_capacity(context, pace):
     trip = context.trip
     first = date.fromisoformat(trip.start_date)
     final = date.fromisoformat(trip.end_date) if trip.end_date else first + timedelta(days=trip.days - 1)
-    start_bound = datetime.combine(first, time.fromisoformat(trip.start_time))
-    end_bound = datetime.combine(final, time.fromisoformat(trip.end_time or "23:59"))
-    for pref in context.preferences:
-        if not pref.submitted:
-            continue
-        if pref.available_from:
-            start_bound = max(start_bound, datetime.fromisoformat(pref.available_from))
-        if pref.available_until:
-            end_bound = min(end_bound, datetime.fromisoformat(pref.available_until))
+    start_bound, end_bound = group_availability(trip, context.preferences)
     per_stop = {"relaxed": 235, "balanced": 175, "packed": 135}.get(pace, 175)
     days = []
     for index in range(trip.days):
@@ -80,11 +73,12 @@ def _meters(a, b):
     return hypot((a.longitude - b.longitude) * 100_000, (a.latitude - b.latitude) * 111_000)
 
 
-def _match_interest(poi, interests):
+def _match_interest(poi, interest_votes):
     category = {"attraction": "景区", "museum": "博物馆文化", "park": "公园自然"}.get(poi.category, "")
     text = " ".join([poi.name, category, *getattr(poi, "tags", [])])
-    return sum(interest in text or any(word in text for key, terms in THEME_TERMS.items()
-                                      if key in interest for word in terms) for interest in interests)
+    return sum(votes for interest, votes in interest_votes.items()
+               if interest in text or any(word in text for key, terms in THEME_TERMS.items()
+                                          if key in interest for word in terms))
 
 
 def _city_pool(catalog, city, avoid):
@@ -93,7 +87,7 @@ def _city_pool(catalog, city, avoid):
             if visit_candidate(p, avoid)}
 
 
-def _anchors(seeds, pool, region_limit, interests):
+def _anchors(seeds, pool, region_limit, interest_votes):
     result = []
     for poi in seeds:
         if has_coordinates(poi) and all(_meters(poi, selected) > AREA_RADIUS_METERS for selected in result):
@@ -104,7 +98,7 @@ def _anchors(seeds, pool, region_limit, interests):
         return result
     options = [p for p in pool.values() if has_coordinates(p)]
     ranks = {p.id: sum(_meters(p, other) <= AREA_RADIUS_METERS for other in options) for p in options}
-    for poi in sorted(options, key=lambda p: (-_match_interest(p, interests), -ranks[p.id], p.id)):
+    for poi in sorted(options, key=lambda p: (-_match_interest(p, interest_votes), -ranks[p.id], p.id)):
         if len(result) >= region_limit:
             break
         if all(_meters(poi, other) > AREA_RADIUS_METERS for other in result):
@@ -126,6 +120,7 @@ def _assigned_area(poi, anchors):
 def _area_requests(context, request, anchors, capacity, pool, supply, attempts):
     results = {}
     used = 0
+    failures = {}
     first = request.visit_date
     for index, anchor in enumerate(anchors):
         allowance = max(0, ceil((attempts - used) / (len(anchors) - index)))
@@ -142,13 +137,21 @@ def _area_requests(context, request, anchors, capacity, pool, supply, attempts):
                                       max_requests=max(1, min(allowance, len(places) + 1)))
         data = supply(context, inquiry)
         used += data.external_requests
+        for issue in data.issues:
+            if issue.code in LOOKUP_LIMITS:
+                kind = "meal" if issue.place_key == f"{key}-meal" else "visits"
+                failures[kind] = issue.message
         results[anchor.id] = {p.key.rsplit("-", 1)[-1]: p.candidates for p in data.places
                               if p.key in {f"{key}-meal", f"{key}-visits"}}
-    return results, used
+    return results, used, failures
 
 
 def _within_deadline(context):
     return monotonic() < (context.evidence_deadline or float("inf"))
+
+
+LOOKUP_LIMITS = {"project_budget", "quota_exceeded", "request_budget", "time_budget",
+                 "rate_limited", "network_error", "permission_denied", "missing_key"}
 
 
 def expand_candidates(context, request, bundle, catalog, supply, constraints):
@@ -159,6 +162,7 @@ def expand_candidates(context, request, bundle, catalog, supply, constraints):
     recorded = {p.selected.id for p in bundle.places if p.selected is not None}
     requested = {p.key: p for p in request.places}
     must_terms = set(constraints["must_visit"])
+    interest_votes = constraints.get("interest_votes", dict.fromkeys(constraints["interests"], 1))
     required_ids = {
         p.selected.id for p in bundle.places if p.selected is not None and (
             {p.selected.id, p.selected.name, p.query, *getattr(p.selected, "aliases", [])} & must_terms
@@ -167,9 +171,11 @@ def expand_candidates(context, request, bundle, catalog, supply, constraints):
     }
     today = datetime.now(ZoneInfo("Asia/Shanghai"))
     regions = []
+    sources = {}
     attempts = ATTEMPT_LIMIT
     all_cities = list(dict.fromkeys(d["city"] for d in days if d["visit_slots"]))
     for index, city in enumerate(all_cities):
+        source = sources[city] = {}
         city_days = [day for day in days if day["city"] == city and day["visit_slots"]]
         goal = sum(day["visit_slots"] for day in city_days)
         allowance = ceil(attempts / (len(all_cities) - index))
@@ -179,7 +185,7 @@ def expand_candidates(context, request, bundle, catalog, supply, constraints):
         budget = constraints["budget_per_member"]
         pool = _city_pool(catalog, city, constraints["avoid"])
         region_goal = min(3, ceil(len(city_days) / 2))
-        anchors = _anchors(seeds, pool, region_goal, constraints["interests"])
+        anchors = _anchors(seeds, pool, region_goal, interest_votes)
         if not anchors and allowance > 0 and request.allow_online and _within_deadline(context):
             data = supply(context, PlanningDataRequest(visit_date=request.visit_date, revision=4, allow_online=True,
                 max_requests=min(2, allowance), places=[PlaceQuery(key="city-visits", city=city, query="风景名胜",
@@ -187,13 +193,17 @@ def expand_candidates(context, request, bundle, catalog, supply, constraints):
             for resolution in data.places:
                 if resolution.key == "city-visits":
                     pool.update({p.id: p for p in resolution.candidates if visit_candidate(p, constraints["avoid"])})
-            anchors = _anchors(seeds, pool, region_goal, constraints["interests"])
+            for issue in data.issues:
+                if issue.code in LOOKUP_LIMITS:
+                    source["visits"] = issue.message
+            anchors = _anchors(seeds, pool, region_goal, interest_votes)
             attempts -= data.external_requests
             allowance -= data.external_requests
         # Keep a reserve of choices after allocating enough actual stops.
         group_count = len(anchors) or 1
         capacity = max(2, ceil((goal + max(2, ceil(goal / 2))) / group_count))
-        local, used = _area_requests(context, request, anchors, capacity, pool, supply, allowance)
+        local, used, failures = _area_requests(context, request, anchors, capacity, pool, supply, allowance)
+        source.update(failures)
         attempts -= used
         for b in local.values():
             for p in b.get("visits", []):
@@ -212,7 +222,7 @@ def expand_candidates(context, request, bundle, catalog, supply, constraints):
             area = anchor.id if anchor else None
             anchor_seeds = [p.id for p in seeds if _assigned_area(p, anchors) == area]
             ranked = sorted(spare_groups.get(area, []),
-                            key=lambda p: (not has_coordinates(p), -_match_interest(p, constraints["interests"]),
+                            key=lambda p: (not has_coordinates(p), -_match_interest(p, interest_votes),
                                            _meters(p, anchor) if anchor else 0, p.id))
             chosen = [poi_id for poi_id in anchor_seeds if poi_id not in required_ids]
             for item in ranked:
@@ -242,4 +252,4 @@ def expand_candidates(context, request, bundle, catalog, supply, constraints):
             regions.append({"city": city, "anchor": anchor.name if anchor else city,
                             "must_visit_ids": [i for i in anchor_seeds if i in required_ids], "recommended_ids": chosen,
                             "meal_ids": list(dict.fromkeys(p.id for p in nearby_meals))[:4]})
-    return expanded, {"daily_visit_capacity": days, "regions": regions}
+    return expanded, {"daily_visit_capacity": days, "regions": regions, "source_limits": sources}

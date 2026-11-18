@@ -305,7 +305,8 @@ def test_run_bundle_is_scoped_idempotent_and_immutable(tmp_path, monkeypatch):
     service = make_service(monkeypatch, tmp_path / "runs.db")
     trip, user = create_trip(service)
     try:
-        run = service.start_run(trip.id, user, RunRequest(request_id="a-data-test", force=True))
+        run = service.start_run(trip.id, user, RunRequest(request_id="a-data-test", force=True,
+                                                        expected_member_submissions={user.id: False}))
         p = poi().model_copy(update={"city": "广州"})
         CatalogRepository(service.repo).import_catalog(CatalogImport(pois=[p]))
         port = PlanningDataService(service.repo)
@@ -333,7 +334,8 @@ def test_route_repair_reuses_frozen_bundles_without_charging_their_requests(tmp_
     trip, user = create_trip(service)
     repo = service.repo
     try:
-        run = service.start_run(trip.id, user, RunRequest(request_id="route-repair", force=True))
+        run = service.start_run(trip.id, user, RunRequest(request_id="route-repair", force=True,
+                                                        expected_member_submissions={user.id: False}))
         ctx = PlanningInput(trip=trip, target_version=1, preferences=[], previous_plan=None, feedback=[],
                             decisions=[], run_id=run.id)
         catalog = CatalogRepository(repo)
@@ -409,7 +411,8 @@ def test_c_task_context_can_bind_a_evidence_and_publish_mock_plan(tmp_path, monk
             return plan
     service.provider = Grounded()
     try:
-        run = service.start_run(trip.id, user, RunRequest(request_id="integration-data", force=True))
+        run = service.start_run(trip.id, user, RunRequest(request_id="integration-data", force=True,
+                                                        expected_member_submissions={user.id: False}))
         service.execute_run(trip.id, run.id)
         assert seen[0].run_id == run.id and seen[0].status == "ready"
         assert service.get_plan(trip.id,user).plan.days[0].nodes[0].poi_id == p.id

@@ -47,6 +47,11 @@ class Trip(BaseModel):
     members: List[Member]
 
 
+class TripListItem(Trip):
+    published_version: int | None = None
+    latest_planning_status: Literal["pending", "running", "waiting_for_organizer", "completed", "failed", "cancelled"] | None = None
+
+
 class TripCreate(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
     title: str = Field(min_length=1, max_length=30)

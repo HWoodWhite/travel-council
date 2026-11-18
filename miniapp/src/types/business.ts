@@ -6,6 +6,8 @@ export interface RunRequest {
   // Number of published AI versions: 0 before V1, 1 before V2, 2 before V3.
   expected_version?: number
   force?: boolean
+  // V1 force confirmation includes every member and their submission status.
+  expected_member_submissions?: Record<string, boolean>
 }
 
 export type RunKind = 'generate' | 'revise' | 'interpret'
@@ -55,6 +57,23 @@ export interface ConsensusRequest {
 export interface ConfirmDecision {
   expected_revision: number
   acknowledged: true
+}
+
+export interface MemberPlaceEffect {
+  requirement: 'must_visit' | 'avoid'
+  term: string
+  outcome: 'pending' | 'kept' | 'waived' | 'place_selected' | 'city_assigned'
+  place: string | null
+  city: string | null
+}
+
+export interface MemberDecisionView {
+  id: string
+  target_version: number
+  revision: number
+  status: DecisionStatus
+  effects: MemberPlaceEffect[]
+  acknowledged: boolean
 }
 
 export interface ConfirmPlan {

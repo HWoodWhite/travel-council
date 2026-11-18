@@ -42,15 +42,15 @@ export function usePlanningRun(tripId: Ref<string>, userId: Ref<string>) {
     isActive: computed(() => isPlanningRunActive(run.value)),
     resume: async () => { await connect()?.resume() },
     refresh: async () => { await connect()?.refresh() },
-    start: async (force = false) => {
+    start: async (force = false, expectedMemberSubmissions?: RunRequest['expected_member_submissions']) => {
       const current = connect()
       if (!current) { error.value = '请先登录并进入真实旅行后再生成。'; return null }
-      return current.start(force)
+      return current.start(force, expectedMemberSubmissions)
     },
-    continueAfterDecisions: async (force = false) => {
+    continueAfterDecisions: async (force = false, expectedMemberSubmissions?: RunRequest['expected_member_submissions']) => {
       const current = connect()
       if (!current) { error.value = '请先登录并进入真实旅行后再生成。'; return null }
-      return current.continueAfterDecisions(force)
+      return current.continueAfterDecisions(force, expectedMemberSubmissions)
     },
     pause: () => session?.pause(),
   }

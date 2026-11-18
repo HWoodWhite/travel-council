@@ -6,6 +6,7 @@ from uuid import uuid4
 from functools import wraps
 
 from ..repositories import mock_repository
+from ..repositories.business_store import BusinessStore
 from ..schemas import CityStop, JoinTripPayload, Member, Trip, TripCreate, User
 
 
@@ -176,89 +177,108 @@ class TripService:
         mock_repository.add_membership(saved_trip.id, user.id, "organizer")
         return self._hydrate_members(saved_trip)
 
-    @serialized
     def remove_member(self, trip_id: str, member_id: str, user: User) -> Trip:
-        trip = self.get_trip_for_user(trip_id, user)
-        if trip.organizer_id != user.id:
-            raise PermissionError(trip_id)
-        if member_id == trip.organizer_id:
-            raise MemberRemovalError("发起人不能踢出自己")
-        if trip.status not in {"collecting", "ready_to_plan"}:
-            raise MemberRemovalError("开始规划后不能直接踢出成员")
-        if not any(member.id == member_id for member in trip.members):
-            raise MemberRemovalError("成员不存在或已经离开")
-        removed = next(member for member in trip.members if member.id == member_id)
-        updated = trip.model_copy(update={"members": [member for member in trip.members if member.id != member_id]})
-        mock_repository.remove_membership(trip_id, member_id)
-        mock_repository.save_join_request(trip_id, member_id, removed.nickname, "removed")
-        return self._hydrate_members(mock_repository.save_trip(updated))
+        repo = mock_repository
+        with BusinessStore(repo).transaction(trip_id) as (trip, state):
+            if trip.organizer_id != user.id or not repo.has_membership(trip_id, user.id):
+                raise PermissionError(trip_id)
+            if member_id == trip.organizer_id:
+                raise MemberRemovalError("发起人不能踢出自己")
+            if not self._roster_open(trip, state):
+                raise MemberRemovalError("开始规划后不能直接踢出成员")
+            removed = next((member for member in trip.members if member.id == member_id), None)
+            if removed is None:
+                raise MemberRemovalError("成员不存在或已经离开")
+            trip.members = [member for member in trip.members if member.id != member_id]
+            repo.remove_membership(trip_id, member_id, connection=repo.connection)
+            repo.save_join_request(trip_id, member_id, removed.nickname, "removed", connection=repo.connection)
+            return self._hydrate_members(trip)
 
-    def list_join_requests(self, trip_id: str, user: User):
-        trip = self.get_trip_for_user(trip_id, user)
-        if trip.organizer_id != user.id:
-            raise PermissionError(trip_id)
-        return [{"user_id": row["user_id"], "nickname": row["nickname"], "requested_at": row["requested_at"]} for row in mock_repository.list_pending_join_requests(trip_id)]
+    @staticmethod
+    def _roster_open(trip, state):
+        return trip.status in {"collecting", "ready_to_plan"} and not state.plans and not state.active_run_id
 
     @serialized
+    def list_join_requests(self, trip_id: str, user: User, include_resolved: bool = False):
+        trip = self.get_trip_for_user(trip_id, user)
+        if trip.organizer_id != user.id:
+            raise PermissionError(trip_id)
+        closed = self._join_requests_closed(trip)
+        result = []
+        for row in mock_repository.list_join_requests(trip_id):
+            status = "expired" if closed and row["status"] == "pending" else row["status"]
+            if include_resolved or (status == "pending" and trip.status in {"collecting", "ready_to_plan"}):
+                result.append({"user_id": row["user_id"], "nickname": row["nickname"],
+                               "requested_at": row["requested_at"], "status": status})
+        return result
+
+    @staticmethod
+    def _join_requests_closed(trip):
+        if trip.status in {"reviewing", "revising", "manual_resolution", "confirmed", "dissolved"}:
+            return True
+        return trip.status == "awaiting_decision" and BusinessStore(mock_repository).get_plan_version(trip.id, 1) is not None
+
     def review_join_request(self, trip_id: str, member_id: str, approve: bool, user: User) -> Trip:
-        trip = self.get_trip_for_user(trip_id, user)
-        if trip.organizer_id != user.id:
-            raise PermissionError(trip_id)
-        request = mock_repository.get_join_request(trip_id, member_id)
-        if trip.status not in {"collecting", "ready_to_plan"}:
-            raise MemberRemovalError("开始规划后不能变更成员")
-        if request is None or request["status"] != "pending":
-            raise MemberRemovalError("加入申请不存在或已处理")
-        if not approve:
-            mock_repository.save_join_request(trip_id, member_id, request["nickname"], "rejected")
-            return trip
-        if len(trip.members) >= 6:
-            raise TripFullError("旅行成员已满")
-        applicant = mock_repository.get_user(member_id)
-        if applicant is None:
-            raise MemberRemovalError("申请用户不存在")
-        member = Member(id=member_id, nickname=applicant.nickname, submitted=False, avatar=applicant.avatar_url or applicant.nickname[:1], role="member")
-        saved = mock_repository.save_trip(trip.model_copy(update={"members": [*trip.members, member]}))
-        mock_repository.add_membership(trip_id, member_id, "member")
-        mock_repository.save_join_request(trip_id, member_id, applicant.nickname, "approved")
-        return self._hydrate_members(saved)
+        repo = mock_repository
+        with BusinessStore(repo).transaction(trip_id) as (trip, state):
+            if trip.organizer_id != user.id or not repo.has_membership(trip_id, user.id):
+                raise PermissionError(trip_id)
+            request = repo.get_join_request(trip_id, member_id)
+            if request is not None and request["status"] == "expired":
+                raise MemberRemovalError("V1 行程已发布，重新加入申请已过期")
+            if not self._roster_open(trip, state):
+                raise MemberRemovalError("规划期间不能审批重新加入申请")
+            if request is None or request["status"] != "pending":
+                raise MemberRemovalError("加入申请不存在或已处理")
+            if not approve:
+                repo.save_join_request(trip_id, member_id, request["nickname"], "rejected", connection=repo.connection)
+                return self._hydrate_members(trip)
+            if len(trip.members) >= 6:
+                raise TripFullError("旅行成员已满")
+            applicant = repo.get_user(member_id)
+            if applicant is None or any(member.id == member_id for member in trip.members):
+                raise MemberRemovalError("申请用户不存在或已经在小队中")
+            trip.members.append(Member(
+                id=member_id, nickname=applicant.nickname, avatar=applicant.avatar_url or applicant.nickname[:1],
+            ))
+            repo.add_membership(trip_id, member_id, "member", connection=repo.connection)
+            repo.save_join_request(trip_id, member_id, applicant.nickname, "approved", connection=repo.connection)
+            return self._hydrate_members(trip)
 
     @serialized
-    def join_trip(self, payload: JoinTripPayload, user: User) -> Trip:
-        trip = mock_repository.get_trip_by_invite_code(payload.invite_code)
-        if trip is None:
+    def join_trip(self, payload: JoinTripPayload, user: User) -> Trip | None:
+        repo = mock_repository
+        invited = repo.get_trip_by_invite_code(payload.invite_code)
+        if invited is None:
             raise TripNotFoundError(payload.invite_code)
-        if trip.status == "dissolved":
-            raise TripFullError("旅行已解散，不能加入")
-        if mock_repository.has_membership(trip.id, user.id):
+        with BusinessStore(repo).transaction(invited.id) as (trip, state):
+            if trip.status == "dissolved":
+                raise TripFullError("旅行已解散，不能加入")
+            if repo.has_membership(trip.id, user.id):
+                return self._hydrate_members(trip)
+            previous = repo.get_join_request(trip.id, user.id)
+            if not self._roster_open(trip, state):
+                if previous is not None and previous["status"] in {"pending", "expired"} and state.plans:
+                    raise TripFullError("V1 行程已发布，重新加入申请已过期")
+                if previous is not None and previous["status"] == "pending":
+                    return None
+                raise TripFullError("开始规划后不能加入新成员")
+            if previous is not None:
+                if previous["status"] != "pending":
+                    repo.save_join_request(trip.id, user.id, user.nickname, "pending", connection=repo.connection)
+                return None
+            existing = next((member for member in trip.members if member.id == user.id), None)
+            if existing is not None:
+                repo.add_membership(trip.id, user.id, existing.role, connection=repo.connection)
+                return self._hydrate_members(trip)
+            if len(trip.members) >= 6:
+                raise TripFullError("旅行成员已满")
+            nickname = payload.nickname.strip()
+            if not nickname:
+                raise ValueError("请输入成员昵称")
+            trip.members.append(Member(id=user.id, nickname=nickname, avatar=user.avatar_url or user.nickname[:1]))
+            repo.add_membership(trip.id, user.id, "member", connection=repo.connection)
             return self._hydrate_members(trip)
-        if trip.status not in {"collecting", "ready_to_plan"}:
-            raise TripFullError("开始规划后不能加入新成员")
-        previous_request = mock_repository.get_join_request(trip.id, user.id)
-        if previous_request is not None:
-            mock_repository.save_join_request(trip.id, user.id, user.nickname, "pending")
-            return None
-        existing_member = next((member for member in trip.members if member.id == user.id), None)
-        if existing_member is not None:
-            mock_repository.add_membership(trip.id, user.id, existing_member.role)
-            return self._hydrate_members(trip)
-        if len(trip.members) >= 6:
-            raise TripFullError("旅行成员已满")
-        nickname = payload.nickname.strip()
-        if not nickname:
-            raise ValueError("请输入成员昵称")
-
-        member = Member(
-            id=user.id,
-            nickname=nickname,
-            submitted=False,
-            avatar=user.avatar_url or user.nickname[:1],
-            role="member",
-        )
-        updated_trip = trip.model_copy(update={"members": [*trip.members, member]})
-        saved_trip = mock_repository.save_trip(updated_trip)
-        mock_repository.add_membership(saved_trip.id, user.id, "member")
-        return self._hydrate_members(saved_trip)
 
 
 trip_service = TripService()

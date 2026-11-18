@@ -1,6 +1,6 @@
 import type { ApiValidationIssue, ValidationIssue } from '../types/api'
 import type { ManualUpdateResponse, VersionOverview } from '../types/business'
-import type { Plan, PlanResponse } from '../types/plan'
+import type { Plan, PlanDay, PlanResponse } from '../types/plan'
 import type { Trip } from '../types/trip'
 import { planApi } from './modules/plans'
 import { tripApi } from './modules/trips'
@@ -12,7 +12,7 @@ import { ApiError, AUTH_TOKEN_KEY } from './request'
 
 interface Scope { tripId: string; userId: string }
 interface Snapshot { trip: Trip; current: PlanResponse; versions: VersionOverview; authSession: string | null }
-interface PendingSave { plan: Plan; revision: number }
+interface PendingSave { plan: Plan; base: Plan; revision: number }
 export interface ManualPlanSessionState {
   trip: Trip | null
   base: Plan | null
@@ -46,9 +46,53 @@ function equal(left: unknown, right: unknown): boolean {
   const keys = Object.keys(left)
   return keys.length === Object.keys(right).length && keys.every((key) => key in right && equal(left[key], right[key]))
 }
-function sameSavedPlan(saved: Plan, candidate: Plan): boolean {
-  return Array.isArray(saved.warnings) && candidate.warnings.every((warning) => saved.warnings.includes(warning))
-    && equal({ ...saved, warnings: [] }, { ...candidate, warnings: [] })
+function editablePlan(plan: Plan) {
+  const { warnings, cost_status, budget_status, cost_warnings, estimated_cost_per_member, transport_cost_per_member,
+    days, ...fields } = plan as Plan & { cost_warnings?: string[] }
+  return { ...fields, days: days.map(({ transfers, nodes, ...day }) => ({ ...day,
+    nodes: nodes.map(({ cost_status, location_status, ...node }) => node),
+  })) }
+}
+
+function schedule(day: PlanDay) {
+  return day.nodes.map((node) => [node.id, node.type, node.poi_id, node.start_time, node.end_time, node.city, node.title])
+}
+
+function matchesRoundedAmount(actual: number, amount: number): boolean {
+  // Server amounts are rounded to cents. Allow either rounding at an exact half cent.
+  const precision = Number.EPSILON * Math.max(1, Math.abs(amount))
+  return Number.isFinite(actual) && Number.isFinite(amount) && actual >= 0 && actual === Number(actual.toFixed(2))
+    && Math.abs(actual - amount) <= 0.005 + precision
+}
+
+function sameSavedPlan(saved: Plan, { plan: candidate, base }: PendingSave): boolean {
+  if (!Array.isArray(saved.warnings) || !saved.warnings.every((warning) => typeof warning === 'string')
+    || !equal(editablePlan(saved), editablePlan(candidate))) return false
+
+  // The server keeps exactly the old transfers for an unchanged schedule and clears changed days.
+  const expectedTransfers = candidate.days.map((day) => {
+    const old = base.days.find((previous) => previous.day === day.day)
+    return old && equal(schedule(old), schedule(day)) ? old.transfers ?? [] : []
+  })
+  if (!equal(saved.days.map((day) => day.transfers ?? []), expectedTransfers)) return false
+  const oldTransfers = base.days.flatMap((day) => day.transfers ?? [])
+  const retainedTransfers = expectedTransfers.flat()
+  const fare = (transfers: typeof oldTransfers) => transfers.reduce((total, transfer) => total
+    + (transfer.options.find((option) => option.mode === transfer.selected_mode)?.reference_cost_per_member_cny ?? 0), 0)
+  const retainedFare = fare(retainedTransfers)
+  if (saved.transport_cost_per_member !== undefined && !matchesRoundedAmount(saved.transport_cost_per_member, retainedFare)) return false
+  const expectedTotal = candidate.estimated_cost_per_member
+    - (base.transport_cost_per_member ?? fare(oldTransfers)) + (saved.transport_cost_per_member ?? retainedFare)
+  const totalMatches = oldTransfers.length > 0 ? matchesRoundedAmount(saved.estimated_cost_per_member, expectedTotal)
+    : saved.estimated_cost_per_member === candidate.estimated_cost_per_member
+  if (!totalMatches) return false
+
+  // The server regenerates cost warnings and refreshes route warnings when routes are removed.
+  const routesChanged = retainedTransfers.length !== oldTransfers.length
+  return candidate.warnings.every((warning) => saved.warnings.includes(warning)
+    || routesChanged && warning.startsWith('待核实｜行程交通：')
+    || /cost_unverified/i.test(warning)
+    || /费用|票价|门票|价格|金额/.test(warning) && /待核实|未核实|未知|未验证|不完整|未提供|缺少|缺失/.test(warning))
 }
 function validIssue(value: unknown): value is ValidationIssue {
   return object(value) && typeof value.code === 'string' && typeof value.message === 'string'
@@ -148,7 +192,7 @@ export function createManualPlanSession(scope: Scope, dependencies: Dependencies
     return response.manual_revision === pending.revision + 1 && response.confirmation_applies_to_original === true
       && Array.isArray(response.validation_issues) && response.validation_issues.every(validIssue)
       && response.validation_issues.every((issue) => issue.severity !== 'error')
-      && sameSavedPlan(response.plan, pending.plan)
+      && sameSavedPlan(response.plan, pending)
   }
   function applySaved(response: ManualUpdateResponse, epoch: number) {
     if (!isCurrent(epoch)) return
@@ -163,7 +207,7 @@ export function createManualPlanSession(scope: Scope, dependencies: Dependencies
     const { trip, current } = latest
     if (state.authRequired) update({ authRequired: false, error: '' }, epoch)
     if (pendingSave) {
-      if (current.manual_revision === pendingSave.revision + 1 && sameSavedPlan(current.plan, pendingSave.plan)) {
+      if (current.manual_revision === pendingSave.revision + 1 && sameSavedPlan(current.plan, pendingSave)) {
         applySaved({ plan: current.plan, manual_revision: current.manual_revision,
           validation_issues: [], confirmation_applies_to_original: true }, epoch)
         update({ trip }, epoch)
@@ -256,7 +300,7 @@ export function createManualPlanSession(scope: Scope, dependencies: Dependencies
           return null
         }
         requireSameSession(latest.authSession)
-        const pending = { plan: candidate, revision: expected }
+        const pending = { plan: candidate, base: latest.current.plan, revision: expected }
         pendingSave = pending
         submitted = pending
         submittedSession = latest.authSession

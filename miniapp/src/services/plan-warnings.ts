@@ -25,7 +25,7 @@ const states: Record<WarningState, { label: string; action: string }> = {
 }
 function warningState(detail: string): WarningState {
   if (/需要调整|行程节点时间发生重叠|没有留够交通时间|无法自动排入|安排不在营业时间|已确认.{0,8}(关闭|闭馆)|超过.{0,8}预算/.test(detail)) return 'conflict'
-  if (/查询未完成|查询失败|网络失败|查询上限|请求预算/.test(detail)) return 'lookup'
+  if (/查询未完成|查询失败|网络失败|查询上限|查询受限|请求预算/.test(detail)) return 'lookup'
   if (/信息缺失|缺少近期营业原文/.test(detail)) return 'missing'
   if (/已有资料待确认|已取得|原文|假日|季节|日期区间|开放窗口重叠|无法无歧义|供应商导航入口/.test(detail)) return 'pending'
   if (/参考人均|费用含 AI 估算|费用为估算/.test(detail) && !/未知|未计入|缺少/.test(detail)) return 'reference'
@@ -36,6 +36,7 @@ function warningState(detail: string): WarningState {
 // Presentation only: keep all distinct evidence and leave confirmation data intact.
 export function groupPlanWarnings(warnings: readonly string[]): WarningGroup[] {
   const categories = [
+    { id: 'completeness', title: '行程完整性', summary: '部分日期或目的地还有安排待补充。', pattern: /^待核实｜行程完整性：/ },
     { id: 'cost', title: '费用与预算', summary: '部分费用未知或为参考估算，不能据此认定整趟行程未超预算。', pattern: /费用|票价|门票|价格|人均|预算|账单/ },
     { id: 'opening', title: '营业与预约', summary: '部分地点的开放时间或入场条件仍需确认。', pattern: /营业|开放|入场|预约|闭馆|详情/ },
     { id: 'transport', title: '交通与步行', summary: '部分路段或步行信息仍不完整，请查看具体地点与路段。', pattern: /交通|路线|路段|步行|坐标|导航/ },
@@ -54,7 +55,7 @@ export function groupPlanWarnings(warnings: readonly string[]): WarningGroup[] {
     group.details.push(detail)
     const state = warningState(detail)
     // Only summaries merge; all distinct source messages remain in details.
-    const subject = detail.match(/[「“【]([^」”】]+)[」”】]/)?.[1] ?? '整体行程'
+    const subject = detail.match(/[「“【]([^」”】]+)[」”】]/)?.[1] ?? detail.match(/第\d+天/)?.[0] ?? '整体行程'
     const id = category.id + ':' + state + ':' + subject
     let item = group.items.find(i => i.id === id)
     if (!item) {

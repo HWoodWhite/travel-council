@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 
 from ..repositories.catalog_repository import CatalogRepository
 from ..repositories.planning_data_repository import PlanningDataRepository
-from ..schemas.catalog import Poi, normalize_city
+from ..schemas.catalog import Poi, normalize_city, project_poi_city
 from ..schemas.planning_data import (
     PlanningDataRequest, PlanningDataBundle, PlaceResolution, DataIssue, LegResult,
 )
@@ -25,15 +25,20 @@ def normalized_name(value):
 
 SIGHTSEEING_CATEGORIES = ("attraction", "museum", "park")
 VISITOR_FACILITY = re.compile(
-    r"停车场|管理局|售票|游客中心|检票口|员工通道|休息亭|休息区|餐厅|餐馆|酒店|宾馆|民宿"
+    r"停车场|管理局|售票|游客中心|员工通道|休息亭|休息区|餐厅|餐馆|酒店|宾馆|民宿"
+    r"|(?:收票|验票|检票|取票)(?:处|口|点|窗口|柜台|机)"
     r"|(?:景区|公园|古镇)(?:[-· ]*)(?:[东南西北]门|[0-9一二三四]号门)"
 )
+
+
+def is_visitor_facility(name):
+    return bool(VISITOR_FACILITY.search(name))
 
 
 def is_sightseeing_candidate(poi):
     return (poi.category in SIGHTSEEING_CATEGORIES
             and not str(getattr(poi, "provider_typecode", None) or "").startswith("19")
-            and not VISITOR_FACILITY.search(poi.name))
+            and not is_visitor_facility(poi.name))
 
 
 def is_required_visit_candidate(poi):
@@ -44,7 +49,8 @@ def is_required_visit_candidate(poi):
     Reviewed local 'other' entries (e.g. libraries) remain supported.
     """
     code = getattr(poi, "provider_typecode", None) or ""
-    if code.startswith("19") or poi.category in {"hotel", "transport"}:
+    if (code.startswith("19") or poi.category in {"hotel", "transport"}
+            or (poi.category != "meal" and is_visitor_facility(poi.name))):
         return False
     if poi.category == "other" and getattr(poi, "provider", None) == "amap" and not code:
         return False
@@ -66,16 +72,25 @@ class PlanningDataService:
         return poi.longitude is not None and poi.latitude is not None and poi.coordinate_system == "GCJ-02"
 
     def _complete_selected(self, query, selected):
+        stored = self.catalog.get_poi(selected.id)
+        if stored is not None and normalize_city(stored.city or "") != query.city:
+            # A trusted directory scope locates the record for planning. It
+            # does not assert identity with an arbitrary external map result.
+            return PlaceResolution(key=query.key, query=query.query, city=query.city, status="resolved",
+                                   selected=selected, candidates=[selected], match_basis="catalog_destination_scope")
         if selected.provider == "amap" and selected.provider_id:
-            enriched = self.maps.enrich_poi(selected.id, selected.provider_id)
+            enriched = project_poi_city(self.maps.enrich_poi(selected.id, selected.provider_id), query.city)
+            if enriched is None:
+                raise MapDataError("补查结果不属于所选目的地", code="invalid_selection")
             return PlaceResolution(key=query.key, query=query.query, city=query.city, status="resolved",
                                    selected=enriched, candidates=[enriched], match_basis="existing_provider_id")
         found = self.maps.search(query.city, selected.name, max_pages=1)
         suggestions = {}
         for result in found:
-            if result.city != query.city or not self._has_map_coordinates(result):
+            scoped = project_poi_city(self._canonical_poi(result), query.city)
+            if scoped is None or not self._has_map_coordinates(scoped):
                 continue
-            mapped = self._canonical_poi(result)
+            mapped = scoped
             compatible_visit = selected.category in SIGHTSEEING_CATEGORIES and is_sightseeing_candidate(mapped)
             if mapped.category in query.categories or compatible_visit or matching_identity(selected, mapped):
                 suggestions[mapped.id] = mapped
@@ -83,7 +98,9 @@ class PlanningDataService:
                    and self.data.canonical_id("amap:" + p.provider_id) in {selected.id, "amap:" + p.provider_id}]
         if len(matches) == 1:
             basis = "unique_exact_name_or_alias_and_compatible_geography"
-            enriched = self.maps.enrich_poi(selected.id, matches[0].provider_id, match_basis=basis)
+            enriched = project_poi_city(self.maps.enrich_poi(selected.id, matches[0].provider_id, match_basis=basis), query.city)
+            if enriched is None:
+                raise MapDataError("补查结果不属于所选目的地", code="invalid_selection")
             return PlaceResolution(key=query.key, query=query.query, city=query.city, status="resolved",
                                    selected=enriched, candidates=[enriched], match_basis=basis)
         return PlaceResolution(key=query.key, query=query.query, city=query.city,
@@ -111,22 +128,23 @@ class PlanningDataService:
             if selected is None and allow_online and query.selected_poi_id.startswith("amap:"):
                 # A selection may only refer to a previously returned candidate.
                 raise MapDataError("选定地点不在目录，请先查询候选", code="invalid_selection")
-            if selected is None or selected.city != query.city or selected.category not in query.categories:
+            selected = project_poi_city(selected, query.city) if selected is not None else None
+            if selected is None or selected.category not in query.categories:
                 raise MapDataError("选定地点的城市或类别与本次请求不符", code="invalid_selection")
             if allow_online and not self._has_map_coordinates(selected):
                 return self._complete_selected(query, selected)
             return PlaceResolution(key=query.key, query=query.query, city=query.city, status="resolved",
                                    selected=selected, candidates=[selected], match_basis="explicit_selection")
-        canonical = {self._canonical_poi(p).id: self._canonical_poi(p) for p in candidates if p.category in query.categories}
+        canonical = {p.id: p for candidate in candidates if candidate.category in query.categories
+                     and (p := project_poi_city(self._canonical_poi(candidate), query.city)) is not None}
         exact = [p for p in canonical.values() if normalized_name(query.query) in {normalized_name(p.name), *map(normalized_name, p.aliases)}]
         if allow_online and len(exact) == 1 and not self._has_map_coordinates(exact[0]):
             return self._complete_selected(query, exact[0])
         if allow_online and (len(exact) != 1 or not self._has_map_coordinates(exact[0])):
             found = self.maps.search(query.city, query.query, max_pages=1)
             for poi in found:
-                if poi.city == query.city and poi.category in query.categories:
-                    poi = self._canonical_poi(poi)
-                    canonical[poi.id] = poi
+                if poi.category in query.categories and (p := project_poi_city(self._canonical_poi(poi), query.city)) is not None:
+                    canonical[p.id] = p
             exact = [p for p in canonical.values() if normalized_name(query.query) in {normalized_name(p.name), *map(normalized_name, p.aliases)}]
             local_missing = [p for p in exact if p.provider != "amap" and not self._has_map_coordinates(p)]
             if len(local_missing) == 1:
@@ -141,7 +159,7 @@ class PlanningDataService:
                                status="ambiguous" if suggestions else "not_found", candidates=suggestions,
                                match_basis="bounded_search_not_proof_of_nonexistence")
 
-    def _resolve_nearby_candidates(self, query, chosen, allow_online):
+    def _resolve_nearby_candidates(self, query, chosen, allow_online, report_error):
         from math import hypot
 
         groups, anchors = [], []
@@ -158,14 +176,13 @@ class PlanningDataService:
                 radius = 4000 if sightseeing else 1800
                 try:
                     result = self.maps.nearby(origin.id, category=kind, radius=radius, allow_online=allow_online)
-                except MapDataError:
+                except MapDataError as error:
+                    report_error(error)
                     if not allow_online:
                         continue
                     result = self.maps.nearby(origin.id, category=kind, radius=radius, allow_online=False)
-                items = result["items"]
-                if origin.city:
-                    items = [item for item in items if item["poi"].get("city") == origin.city]
-                eligible = [Poi.model_validate(item["poi"]) for item in items if item["poi"]["id"] != origin.id]
+                eligible = [p for item in result["items"] if item["poi"]["id"] != origin.id
+                            and (p := project_poi_city(Poi.model_validate(item["poi"]), query.city)) is not None]
                 groups.append([poi for poi in eligible if not sightseeing or is_sightseeing_candidate(poi)][:4])
         # First candidates from every center survive before the second pass.
         candidates = {}
@@ -214,7 +231,9 @@ class PlanningDataService:
             try:
                 if time.monotonic() > deadline:
                     raise MapDataError("本次供数时间预算已用完", code="time_budget", retryable=True)
-                resolution = (self._resolve_nearby_candidates(query, chosen, request.allow_online)
+                resolution = (self._resolve_nearby_candidates(query, chosen, request.allow_online,
+                              lambda error: issue(error.code, str(error), place=query.key,
+                                                  blocking=False, retryable=error.retryable))
                               if query.nearby_place_keys else self.resolve(query, allow_online=request.allow_online))
                 now = datetime.now(ZoneInfo("Asia/Shanghai"))
                 target_day = query.visit_date or request.visit_date
@@ -223,7 +242,8 @@ class PlanningDataService:
                     poi = resolution.selected
                     if request.allow_online and query.enrich_details and poi.provider == "amap" and poi.provider_id:
                         try:
-                            poi = self.maps.enrich_poi(poi.id, "amap:" + poi.provider_id)
+                            enriched = self.maps.enrich_poi(poi.id, "amap:" + poi.provider_id)
+                            poi = project_poi_city(enriched, query.city) or poi
                         except MapDataError as error:
                             issue(error.code, str(error), place=query.key, field="details", blocking=False, retryable=error.retryable)
                     assessment = opening_for_date(poi, query.visit_date or request.visit_date)
@@ -277,16 +297,15 @@ class PlanningDataService:
                 if time.monotonic() > deadline:
                     raise MapDataError("本次供数时间预算已用完", code="time_budget", retryable=True)
                 before = self.maps.client.request_count if self.maps.client else 0
-                if not request.allow_online:
-                    # Reuse the same validity checks without accidentally creating an online client.
-                    route = self._local_route(chosen[leg.from_key].id, chosen[leg.to_key].id, leg, request.visit_date)
-                    if route is None:
-                        raise MapDataError("离线目录中没有当前条件的有效路线", code="offline_route_missing")
-                else:
+                origin, destination = chosen[leg.from_key].id, chosen[leg.to_key].id
+                route = self._local_route(origin, destination, leg, request.visit_date)
+                if route is None and request.allow_online:
                     options = {"quick": True} if quick_comparison else {}
-                    route = self.maps.route(chosen[leg.from_key].id, chosen[leg.to_key].id, mode=leg.mode,
+                    route = self.maps.route(origin, destination, mode=leg.mode,
                                             service_date=(leg.service_date or request.visit_date).isoformat(), departure_time=leg.departure_time,
                                             **options)
+                if route is None:
+                    raise MapDataError("离线目录中没有当前条件的有效路线", code="offline_route_missing")
                 after = self.maps.client.request_count if self.maps.client else 0
                 if route.duration_minutes is None:
                     results.append(LegResult(index=index, status="unavailable", route=route, cache_hit=after == before))
@@ -295,7 +314,8 @@ class PlanningDataService:
                 results.append(LegResult(index=index, status="available", route=route, cache_hit=after == before))
                 if route.cost_cny is None:
                     issue("missing_field", "该路段费用未知，不能按0计入预算", leg=index, field="cost_cny", blocking=False)
-                issue("transport_estimate", "地图提供路网预测，不保证未来实际耗时/票价", leg=index, blocking=False)
+                if route.quality != "verified":
+                    issue("transport_estimate", "地图提供路网预测，不保证未来实际耗时/票价", leg=index, blocking=False)
             except MapDataError as error:
                 results.append(LegResult(index=index, status="unavailable"))
                 issue(error.code, str(error), leg=index,
@@ -314,8 +334,18 @@ class PlanningDataService:
                                   external_requests=(self.maps.client.request_count if self.maps.client else 0) - start_count)
 
     def _local_route(self, origin, destination, leg, default_date):
-        return self.maps.cached_route(origin, destination, mode=leg.mode,
-                                      service_date=(leg.service_date or default_date).isoformat(), departure_time=leg.departure_time)
+        day = leg.service_date or default_date
+        cached = self.maps.cached_route(origin, destination, mode=leg.mode,
+                                       service_date=day.isoformat(), departure_time=leg.departure_time)
+        if cached is not None:
+            return cached
+        today = datetime.now(ZoneInfo("Asia/Shanghai")).date()
+        return next((route for route in self.catalog.get_routes(origin, destination, leg.mode)
+                     if route.provider != "amap" and route.quality == "verified"
+                     and route.valid_from <= day <= route.valid_until
+                     and route.valid_from <= today <= route.valid_until
+                     and (route.service_date is None or route.service_date == day)
+                     and (leg.mode != "transit" or route.service_date == day and route.departure_time == leg.departure_time)), None)
 
     def prepare_for_run(self, trip_id, run_id, request, *, current_attempts_only=False):
         """Return frozen evidence, optionally reporting only attempts made by this call."""

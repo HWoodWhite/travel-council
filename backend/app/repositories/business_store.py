@@ -36,6 +36,7 @@ class BusinessStore:
                 raise StorageConflictError("存储版本已变化，请刷新后重试")
             old_trip, old_state = trip.model_dump_json(), state.model_dump_json()
             old_runs = set(state.runs)
+            had_plan = bool(state.plans)
             yield trip, state
             # Validate before saving, including direct in-place model changes.
             Trip.model_validate_json(trip.model_dump_json())
@@ -56,6 +57,11 @@ class BusinessStore:
                 )
                 if cursor.rowcount != 1:
                     raise StorageConflictError("存储版本已变化，请刷新后重试")
+            if not had_plan and state.plans:
+                repo.connection.execute(
+                    "UPDATE trip_join_requests SET status='expired' WHERE trip_id=? AND status='pending'",
+                    (trip_id,),
+                )
             for run_id in set(state.runs) - old_runs:
                 run = state.runs[run_id]
                 preferences = [p.model_dump(mode="json") for member in trip.members
@@ -80,6 +86,25 @@ class BusinessStore:
                 "SELECT revision FROM trip_business_state WHERE trip_id=?", (trip_id,)
             ).fetchone()
             return trip, state, row[0] if row else 0
+
+    def list_plan_progress(self, user_id):
+        """Read only a member's latest generation status and published version."""
+        repo = self.repository
+        with repo.lock:
+            rows = repo.connection.execute(
+                """
+                SELECT state.trip_id, json_extract(state.payload, '$.plans[#-1].version') AS version,
+                       (SELECT json_extract(run.value, '$.status')
+                        FROM json_each(state.payload, '$.runs') AS run
+                        WHERE json_extract(run.value, '$.kind') IN ('generate', 'revise')
+                        ORDER BY json_extract(run.value, '$.created_at') DESC LIMIT 1) AS status
+                FROM trip_business_state AS state
+                JOIN trip_memberships AS member ON member.trip_id = state.trip_id
+                WHERE member.user_id = ? AND member.archived_at IS NULL
+                """,
+                (user_id,),
+            ).fetchall()
+        return {row["trip_id"]: (row["version"], row["status"]) for row in rows}
 
     def get_plan_version(self, trip_id, version=None):
         _, state, _ = self.read(trip_id)

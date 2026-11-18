@@ -93,7 +93,8 @@ def test_sql_failure_rolls_back_trip_state_and_snapshot(tmp_path, monkeypatch):
         service.repo.connection.execute("CREATE TRIGGER fail_snapshot BEFORE INSERT ON planning_input_snapshots "
                                         "BEGIN SELECT RAISE(ABORT, 'injected failure'); END")
         with pytest.raises(sqlite3.IntegrityError):
-            service.start_run(trip.id, user, RunRequest(request_id=str(uuid4()), force=True))
+            service.start_run(trip.id, user, RunRequest(request_id=str(uuid4()), force=True,
+                                                      expected_member_submissions={user.id: False}))
         assert service.repo.get_trip(trip.id).status == "collecting"
         _, state, revision = service.store.read(trip.id)
         assert revision == 0 and not state.runs
@@ -141,7 +142,8 @@ def test_snapshot_request_unique_and_missing_members_are_recorded(tmp_path, monk
     service = make_service(monkeypatch, tmp_path / "requests.db")
     trip, user = create_trip(service)
     try:
-        run = service.start_run(trip.id, user, RunRequest(request_id=str(uuid4()), force=True))
+        run = service.start_run(trip.id, user, RunRequest(request_id=str(uuid4()), force=True,
+                                                        expected_member_submissions={user.id: False}))
         assert service.store.get_input_snapshot(trip.id, run.id)["missing_member_ids"] == [user.id]
         before = service.store.read(trip.id)[2]
         with pytest.raises(sqlite3.IntegrityError):

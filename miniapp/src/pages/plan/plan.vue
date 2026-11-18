@@ -51,6 +51,8 @@
           <text class="travel-option">{{ leg.departure_time }} 出发 · {{ leg.selected_mode ? '推荐' + travelModeLabels[leg.selected_mode] : '路线待核实' }}{{ leg.adjusted_minutes ? ` · 后续安排顺延 ${leg.adjusted_minutes} 分钟` : '' }}</text>
           <text v-for="option in leg.options" :key="option.mode" :class="['travel-option', { 'route-selected': leg.selected_mode === option.mode }]">
             {{ travelModeLabels[option.mode] }} · {{ option.duration_minutes == null ? '耗时待核实' : `预计 ${option.duration_minutes} 分钟` }} · {{ option.reference_cost_per_member_cny == null ? '费用待核实' : `人均参考 ¥${option.reference_cost_per_member_cny}` }}
+            <text v-if="option.mode !== 'walking' && option.walking_minutes != null"> · 步行合计 {{ option.walking_minutes }} 分钟</text>
+            <text v-if="option.mode !== 'walking' && option.max_continuous_walking_minutes != null"> · 最长连续步行 {{ option.max_continuous_walking_minutes }} 分钟</text>
           </text>
           <text v-if="leg.selected_mode === 'driving'" class="travel-option">驾车费用按高德打车参考价估算，每车最多 4 人，按小队人数均摊。</text>
         </view>
@@ -176,8 +178,8 @@ import { useFeedback } from '../../composables/useFeedback'
 import { useRevisionRun } from '../../composables/useRevisionRun'
 import { usePlanConfirmation } from '../../composables/usePlanConfirmation'
 import { usePlanWarnings } from '../../composables/usePlanWarnings'
-import { validateVersionOverview, getSelectedVersionEntry, getConfirmationSummary } from '../../services/plan-history'
-import type { Plan, TravelMode } from '../../types/plan'
+import { validateVersionOverview, getSelectedVersionEntry, getConfirmationSummary, savedFeedbackNodeLabel } from '../../services/plan-history'
+import type { FeedbackNodeAnchor, Plan, TravelMode } from '../../types/plan'
 import { isUnverifiedLocation, nodeCostText } from '../../services/plan-cost'
 import type { Trip } from '../../types/trip'
 import type { FeedbackDecision } from '../../types/feedback'
@@ -199,6 +201,7 @@ const trip = ref<Trip | null>(null)
 const currentUserId = ref('')
 const { warningGroups, expandedWarningGroups, toggleWarningGroup } = usePlanWarnings(activePlan, tripId, currentUserId, selectedVersion)
 const manualRevision = ref(0)
+const originalFeedbackNodes = ref<FeedbackNodeAnchor[] | null>(null)
 const pageAction = ref('')
 const actionMessage = ref('')
 const confirmationWarningPreview = ref<ConfirmationPreview | null>(null)
@@ -346,7 +349,7 @@ function commentOnNode(id: string) {
 }
 function acknowledgeSavedFeedback() { if (!formLocked.value) { draftSavedAt.value = mine.value?.updated_at || ''; actionMessage.value = '' } }
 function feedbackDecisionText(decision: FeedbackDecision) { return decision === 'accept' ? '接受' : '需要修改' }
-function nodeLabel(id: string) { return nodeChoices.value.find((item) => item.id === id)?.label || '原安排已变化，请核对当前行程' }
+function nodeLabel(id: string) { return savedFeedbackNodeLabel(id, manualRevision.value, originalFeedbackNodes.value, nodeChoices.value) }
 function memberName(id: string) { return trip.value?.members.find((member) => member.id === id)?.nickname || '旅行成员' }
 function isCurrent(epoch: number, requestedTrip: string, requestedUser?: string) {
   return visible && epoch === lifecycle && tripId.value === requestedTrip
@@ -372,6 +375,7 @@ async function selectVersion(version: number | null) {
     viewRevision += 1
     activePlan.value = null
     manualRevision.value = 0
+    originalFeedbackNodes.value = null
     clearDraft(); actionMessage.value = ''; error.value = ''
     pauseFeedback(); pauseRevision(); pauseConfirmation(); revisionSessionActive = false
     await refreshPlan(true)
@@ -465,6 +469,7 @@ async function fetchPlan(showLoading: boolean, epoch: number): Promise<boolean> 
     }
     activePlan.value = displayed?.plan || null
     manualRevision.value = displayed?.manual_revision || 0
+    originalFeedbackNodes.value = displayed?.original_feedback_nodes || null
     if (activePlan.value && !activePlan.value.days.some((day) => day.day === activeDay.value)) activeDay.value = activePlan.value.days[0]?.day || 1
     if (canViewFeedback.value) await resumeFeedback({ currentPlanVerified: true })
     else pauseFeedback()
@@ -482,7 +487,7 @@ async function fetchPlan(showLoading: boolean, epoch: number): Promise<boolean> 
   } catch (readError) {
     if (!stillCurrent()) return false
     pauseFeedback(); pauseRevision(); pauseConfirmation(); revisionSessionActive = false
-    if (requestedVersion !== null) { activePlan.value = null; manualRevision.value = 0 }
+    if (requestedVersion !== null) { activePlan.value = null; manualRevision.value = 0; originalFeedbackNodes.value = null }
     if (readError instanceof ApiError && [401, 403, 404].includes(readError.statusCode || 0)) {
       trip.value = null
       activePlan.value = null
@@ -490,6 +495,7 @@ async function fetchPlan(showLoading: boolean, epoch: number): Promise<boolean> 
       versionOverview.value = null
       currentManualRevision.value = 0
       manualRevision.value = 0
+      originalFeedbackNodes.value = null
       if (readError.statusCode === 401) currentUserId.value = ''
     }
     error.value = readError instanceof Error ? readError.message : '读取行程失败，请稍后重试。'

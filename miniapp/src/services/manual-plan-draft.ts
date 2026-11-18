@@ -1,4 +1,5 @@
 import type { ValidationIssue } from '../types/api'
+import type { Poi } from '../types/catalog'
 import type { Plan, TimelineNode } from '../types/plan'
 import type { Trip } from '../types/trip'
 
@@ -48,8 +49,40 @@ export function parseCostInput(raw: string): number {
   return raw.trim() ? Number(raw) : NaN
 }
 
+export function setNodeCostEstimate(node: TimelineNode, raw: string) {
+  node.estimated_cost = raw.trim() ? parseCostInput(raw) : 0
+  node.cost_status = node.estimated_cost > 0 ? 'estimated' : 'unknown'
+}
+
+export function catalogPoiCost(poi: Pick<Poi, 'category' | 'reference_cost_cny' | 'ticket_cny'>): number | null {
+  const value = poi.category === 'meal' ? poi.reference_cost_cny : poi.ticket_cny
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null
+}
+
+export function attachCatalogPoi(node: TimelineNode, poi: Poi, cities: string[]) {
+  node.poi_id = poi.id
+  node.title = poi.name
+  node.type = poi.category === 'meal' ? 'meal' : 'poi'
+  if (poi.city && cities.includes(poi.city)) node.city = poi.city
+  const cost = catalogPoiCost(poi)
+  node.estimated_cost = cost ?? 0
+  node.cost_status = cost === null ? 'unknown' : 'estimated'
+}
+
 export function calculateNodeCostTotal(plan: Plan): number {
   return plan.days.reduce((total, day) => day.nodes.reduce((sum, node) => sum + node.estimated_cost, total), 0)
+}
+
+function baseRouteFare(base: Plan): number {
+  if (base.transport_cost_per_member !== undefined) return base.transport_cost_per_member
+  const fare = base.days.flatMap((day) => day.transfers ?? []).reduce((sum, route) => sum
+    + (route.options.find((option) => option.mode === route.selected_mode)?.reference_cost_per_member_cny ?? 0), 0)
+  return Number(fare.toFixed(2))
+}
+
+export function calculateManualCostSubtotal(plan: Plan, base: Plan = plan): number {
+  // The submitted total includes the old fare. The server removes invalidated fares on save.
+  return calculateNodeCostTotal(plan) + baseRouteFare(base)
 }
 
 function minutes(value: string): number | null {
@@ -108,6 +141,8 @@ export function validateManualPlan(plan: Plan, trip: Trip, base?: Plan): Validat
       }
     }
   }
-  if (Number.isFinite(plan.estimated_cost_per_member) && total > plan.estimated_cost_per_member + 0.01) issue('underestimated_cost', '总人均估算低于节点费用之和，请核对或使用费用合计。')
+  if (Number.isFinite(plan.estimated_cost_per_member) && total + baseRouteFare(base ?? plan) > plan.estimated_cost_per_member + 0.01) {
+    issue('underestimated_cost', '总人均估算低于节点与现有交通费用合计，请核对或使用费用合计。')
+  }
   return issues
 }

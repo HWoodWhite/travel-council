@@ -58,9 +58,16 @@ class TransferOption(BaseModel):
     mode: TravelMode
     duration_minutes: int | None = Field(default=None, gt=0)
     walking_minutes: int | None = Field(default=None, ge=0)
+    max_continuous_walking_minutes: int | None = Field(default=None, ge=0)
     reference_cost_per_member_cny: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     taxi_cost_per_vehicle_cny: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     note: str | None = None
+
+    @property
+    def continuous_walking_minutes(self) -> int | None:
+        if self.mode == "walking":
+            return self.walking_minutes if self.walking_minutes is not None else self.duration_minutes
+        return self.max_continuous_walking_minutes
 
 
 class PlanTransfer(BaseModel):
@@ -157,11 +164,21 @@ class Plan(BaseModel):
         return "undetermined" if self.cost_warnings else "not_assessed"
 
 
+class FeedbackNodeAnchor(BaseModel):
+    node_id: str
+    day: int
+    date: str | None
+    title: str
+    start_time: str
+    end_time: str
+
+
 class PlanResponse(BaseModel):
     trip_id: str
     version: int
     plan: Plan
     manual_revision: int = 0
+    original_feedback_nodes: list[FeedbackNodeAnchor] | None = None
 
 
 # 旧分支可能仍在导入该名称，暂时保留；新接口统一使用 PlanResponse。

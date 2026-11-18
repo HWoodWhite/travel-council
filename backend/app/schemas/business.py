@@ -2,7 +2,7 @@
 from datetime import datetime, timezone
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 
 from .agent import ValidationIssue
 from .feedback import FeedbackPayload
@@ -21,6 +21,12 @@ class RunRequest(Command):
     request_id: str = Field(min_length=8, max_length=80)
     expected_version: int = Field(default=0, ge=0, le=3)
     force: bool = False
+    expected_member_submissions: dict[str, StrictBool] | None = None
+
+    @field_validator("expected_member_submissions")
+    @classmethod
+    def ordered_member_submissions(cls, value):
+        return None if value is None else dict(sorted(value.items()))
 
 
 class FeedbackRecord(FeedbackPayload):
@@ -98,6 +104,8 @@ class DecisionRecord(DecisionQuestion):
     feedback_fingerprint: str | None = None
     discussion_request_id: str | None = None
     discussion_fingerprint: str | None = None
+    withdrawn: bool = False
+    member_acknowledgements: dict[str, int] = Field(default_factory=dict)
 
 
 class ConsensusRequest(Command):
@@ -110,6 +118,23 @@ class ConsensusRequest(Command):
 class ConfirmDecision(Command):
     expected_revision: int = Field(ge=1)
     acknowledged: Literal[True]
+
+
+class MemberPlaceEffect(BaseModel):
+    requirement: Literal["must_visit", "avoid"]
+    term: str
+    outcome: Literal["pending", "kept", "waived", "place_selected", "city_assigned"]
+    place: str | None = None
+    city: str | None = None
+
+
+class MemberDecisionView(BaseModel):
+    id: str
+    target_version: int
+    revision: int
+    status: Literal["pending", "interpreting", "interpreted", "confirmed"]
+    effects: list[MemberPlaceEffect]
+    acknowledged: bool
 
 
 class RunView(BaseModel):

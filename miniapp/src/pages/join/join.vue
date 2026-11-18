@@ -66,17 +66,17 @@ async function join() {
       nickname: user.nickname,
     })
     if (result.status === 'pending' || !result.trip) {
-      uni.showModal({ title: '申请已发送', content: '你曾被移出这场旅行，需要等待发起人同意后才能重新加入。', showCancel: false, success: () => uni.switchTab({ url: '/pages/travel/travel' }) })
+      uni.showModal({ title: '申请待审批', content: '重新加入需要发起人同意。若行程先发布，这次申请将过期。', showCancel: false, success: () => uni.switchTab({ url: '/pages/travel/travel' }) })
       return
     }
     const trip = result.trip
     uni.setStorageSync('currentTripId', trip.id)
     uni.showToast({ title: '加入成功', icon: 'success' })
     setTimeout(() => uni.redirectTo({ url: `/pages/room/room?tripId=${trip.id}` }), 450)
-  } catch {
+  } catch (caught) {
     uni.showModal({
       title: '暂时无法加入',
-      content: '请检查邀请码是否正确，或者联系旅行小队成员确认旅行是否已经满员。',
+      content: caught instanceof Error ? caught.message : '请核对邀请码，或联系旅行发起人。',
       showCancel: false,
     })
   } finally {

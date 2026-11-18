@@ -93,6 +93,102 @@ test('success preserves all returned warnings and node-linked validation message
   assert.deepEqual(h.session.state.draft.warnings, ['原有待核实事项', '新增交通待核实'])
 })
 
+function addTransportFixture(h) {
+  const { plan } = h.server.current
+  const firstDay = plan.days[0]
+  function transfers(nodes, fare) {
+    return [{ from_node_id: nodes[0].id, to_node_id: nodes[1].id,
+      from_title: nodes[0].title, to_title: nodes[1].title, departure_time: '11:00', selected_mode: 'transit',
+      adjusted_minutes: 0, requires_review: false, options: [{ mode: 'transit', duration_minutes: 10,
+        walking_minutes: 2, reference_cost_per_member_cny: fare, taxi_cost_per_vehicle_cny: null, note: null }] }]
+  }
+  firstDay.transfers = transfers(firstDay.nodes, 6)
+  const secondDay = { ...copy(firstDay), day: 2, nodes: firstDay.nodes.map(node => ({ ...node, id: `d2-${node.id}` })) }
+  secondDay.transfers = transfers(secondDay.nodes, 4)
+  plan.days.push(secondDay)
+  plan.estimated_cost_per_member = 75
+  plan.transport_cost_per_member = 10
+  plan.warnings.push('待核实｜行程交通：第一天路线待检查', '旧票价待核实')
+  plan.cost_warnings = ['旧票价待核实']
+  plan.cost_status = 'unverified'
+  h.server.trip.days = 2
+  h.server.trip.end_date = '2099-08-02'
+}
+
+function saveWithInvalidatedTransport(command, save, change = () => {}) {
+  const normalized = copy(command)
+  normalized.plan.days[0].transfers = []
+  normalized.plan.days[0].nodes[1].cost_status = 'estimated'
+  normalized.plan.transport_cost_per_member = 4
+  normalized.plan.estimated_cost_per_member -= 6
+  normalized.plan.warnings = ['原有待核实事项', '待核实｜行程交通：重新核对第一天路线', '当前费用为估算，待核实']
+  normalized.plan.cost_warnings = ['当前费用为估算，待核实']
+  change(normalized.plan)
+  return save(normalized)
+}
+
+for (const lostReceipt of [false, true]) {
+  test(`edited schedule accepts the server’s fare normalization ${lostReceipt ? 'after losing the PUT receipt' : 'on success'}`, async () => {
+    const h = harness({ put: (command, _server, save) => {
+      const result = saveWithInvalidatedTransport(command, save)
+      if (lostReceipt) throw new sut.ApiError('连接中断')
+      return result
+    } })
+    addTransportFixture(h)
+    await h.session.resume()
+    h.edit(draft => { draft.days[0].nodes[1].start_time = '12:15' })
+    const saved = await h.session.save()
+    assert.equal(saved.manual_revision, 1)
+    assert.equal(h.session.state.uncertain, false)
+    assert.equal(h.session.state.dirty, false)
+    assert.equal(h.session.state.draft.estimated_cost_per_member, 69)
+    assert.deepEqual(h.session.state.draft.days[0].transfers, [])
+    assert.deepEqual(h.session.state.draft.days[1].transfers, h.puts[0].plan.days[1].transfers)
+    await h.session.refresh()
+    assert.equal(h.session.state.manualRevision, 1)
+    assert.equal(h.session.state.conflict, false)
+    assert.equal(h.puts.length, 1)
+  })
+}
+
+test('restaurant association can save with either a reference quote or an unknown price while fares are reconciled', async () => {
+  for (const amount of [68, null]) {
+    const h = harness({ put: (command, _server, save) => saveWithInvalidatedTransport(command, save) })
+    addTransportFixture(h)
+    await h.session.resume()
+    h.edit(draft => {
+      sut.attachCatalogPoi(draft.days[0].nodes[0], { id: 'restaurant', name: '目录餐厅', city: '广州',
+        category: 'meal', ticket_cny: null, reference_cost_cny: amount }, ['广州'])
+      draft.estimated_cost_per_member = sut.calculateManualCostSubtotal(draft, h.session.state.base)
+    })
+    const saved = await h.session.save()
+    assert.equal(saved.manual_revision, 1)
+    assert.equal(h.session.state.uncertain, false)
+    assert.equal(h.puts.length, 1)
+    assert.equal(saved.plan.days[0].nodes[0].estimated_cost, amount ?? 0)
+    assert.equal(saved.plan.days[0].nodes[0].cost_status, amount === null ? 'unknown' : 'estimated')
+    assert.equal(saved.plan.estimated_cost_per_member, 54 + (amount ?? 0))
+    assert.equal(saved.plan.transport_cost_per_member, 4)
+  }
+})
+
+test('reconciliation rejects unexpected totals or route changes despite matching editable content', async () => {
+  for (const change of [
+    plan => { plan.estimated_cost_per_member -= 1 },
+    plan => { plan.days[1].transfers = [] },
+  ]) {
+    const h = harness({ put: (command, _server, save) => saveWithInvalidatedTransport(command, save, change) })
+    addTransportFixture(h)
+    await h.session.resume()
+    h.edit(draft => { draft.days[0].nodes[1].start_time = '12:15' })
+    assert.equal(await h.session.save(), null)
+    assert.equal(h.session.state.uncertain, true)
+    assert.equal(h.session.state.dirty, true)
+    assert.equal(h.session.state.manualRevision, 0)
+    assert.equal(h.puts.length, 1)
+  }
+})
+
 test('an unchanged draft and an unactivated editor cannot create manual revisions', async () => {
   const h = harness(); await h.session.save(); await h.session.resume(); await h.session.save()
   assert.equal(h.puts.length, 0)

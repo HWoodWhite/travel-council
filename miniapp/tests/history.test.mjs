@@ -86,3 +86,15 @@ test('manual changes preserve the original confirmation without claiming accepta
   assert.equal(summary.manualRevision, 1)
   assert.equal(sut.getConfirmationSummary(overview({ confirmation: confirmation() }), 'p3').appliesToOriginal, false)
 })
+
+test('saved node feedback describes the original AI schedule after editing and removing nodes', () => {
+  const originals = [
+    { node_id: 'm1', day: 1, date: '2099-01-01', start_time: '11:45', end_time: '12:30', title: '老店午餐' },
+    { node_id: 'n2', day: 2, date: null, start_time: '15:00', end_time: '16:00', title: '博物馆' },
+  ]
+  const edited = [{ id: 'm1', label: 'Day 2 · 18:00 新店晚餐' }]
+  assert.equal(sut.savedFeedbackNodeLabel('m1', 0, null, edited), edited[0].label)
+  assert.equal(sut.savedFeedbackNodeLabel('m1', 1, originals, edited), 'AI 原版 · 2099-01-01 · 11:45–12:30 · 老店午餐')
+  assert.equal(sut.savedFeedbackNodeLabel('n2', 2, originals, edited), 'AI 原版 · 第 2 天 · 15:00–16:00 · 博物馆')
+  assert.equal(sut.savedFeedbackNodeLabel('m1', 2, null, edited), 'AI 原版关联安排的详情无法读取')
+})

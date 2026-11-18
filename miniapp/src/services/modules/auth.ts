@@ -7,6 +7,7 @@ const LOGGED_OUT_KEY = 'authExplicitlyLoggedOut'
 const MODE_KEY = 'authMode'
 const TEST_ACCOUNTS_KEY = 'authTestAccounts'
 const LOCAL_USER_DATA_KEY = 'authUserLocalData'
+const LOCAL_USER_DATA_PREFIX = `${API_BASE_URL}:`
 const TEMPLATE_KEYS = ['preferenceTemplate', 'preferenceTemplateNote']
 export const AUTH_STATE_EVENT = 'auth-state-changed'
 export const POST_ONBOARDING_ROUTE_KEY = 'postOnboardingRoute'
@@ -156,16 +157,16 @@ function saveLocalUserData() {
   const user = getCachedUser()
   if (!user?.id) return
   const data = localUserData()
-  data[`${API_BASE_URL}:${user.id}`] = Object.fromEntries(TEMPLATE_KEYS.map((key) => [key, uni.getStorageSync(key)]))
+  data[LOCAL_USER_DATA_PREFIX + user.id] = Object.fromEntries(TEMPLATE_KEYS.map((key) => [key, uni.getStorageSync(key)]))
   uni.setStorageSync(LOCAL_USER_DATA_KEY, data)
 }
 
 function restoreLocalUserData(userId: string) {
-  const data = localUserData()[`${API_BASE_URL}:${userId}`]
-  for (const key of TEMPLATE_KEYS) {
+  const data = localUserData()[LOCAL_USER_DATA_PREFIX + userId]
+  TEMPLATE_KEYS.forEach((key) => {
     if (data && data[key]) uni.setStorageSync(key, data[key])
     else uni.removeStorageSync(key)
-  }
+  })
 }
 
 function rememberTestAccount(user?: User) {

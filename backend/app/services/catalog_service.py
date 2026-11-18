@@ -4,7 +4,7 @@ from zoneinfo import ZoneInfo
 
 from ..repositories import sqlite_repository
 from ..repositories.catalog_repository import CatalogRepository
-from ..schemas.catalog import normalize_city
+from ..schemas.catalog import project_poi_city
 from ..schemas.validation import LegFacts, PlaceFacts, ValidationFacts
 from .opening_service import opening_for_date
 
@@ -23,7 +23,8 @@ class CatalogService:
             for node in day.nodes:
                 poi = self.catalog.get_poi(node.poi_id) if node.poi_id else None
                 # Don't attach one city's evidence to another city's node.
-                if poi and poi.city == normalize_city(node.city) and poi.timezone == "Asia/Shanghai":
+                poi = project_poi_city(poi, node.city) if poi else None
+                if poi and poi.timezone == "Asia/Shanghai":
                     fresh_ticket = (poi.ticket_checked_on is not None
                                     and 0 <= (today - poi.ticket_checked_on).days <= 30
                                     and 0 <= (actual_day - today).days <= 30)
@@ -40,9 +41,12 @@ class CatalogService:
                     reviewed_walk = poi.walking_checked_on and 0 <= (today-poi.walking_checked_on).days <= 30 and 0 <= (actual_day-today).days <= 30
                     if poi.walking_minutes is not None and (reviewed_walk or rule and rule.valid_from <= actual_day <= rule.valid_until and rule.valid_from <= today <= rule.valid_until):
                         facts.node_walking_minutes[node.id] = poi.walking_minutes
-                if previous and previous.poi_id and node.poi_id:
+                if node.type == "rest" and not node.poi_id:
+                    continue
+                if previous and previous.poi_id and node.poi_id and previous.poi_id != node.poi_id:
                     previous_poi = self.catalog.get_poi(previous.poi_id)
-                    if (not poi or not previous_poi or poi.city != normalize_city(node.city) or previous_poi.city != normalize_city(previous.city)
+                    previous_poi = project_poi_city(previous_poi, previous.city) if previous_poi else None
+                    if (not poi or not previous_poi
                             or poi.timezone != "Asia/Shanghai" or previous_poi.timezone != "Asia/Shanghai"):
                         previous = node
                         continue
@@ -59,7 +63,8 @@ class CatalogService:
                     if len(routes) == 1 and len(candidates) == 1:
                         route = candidates[0]
                         facts.legs[f"{previous.id}->{node.id}"] = LegFacts(
-                            duration_minutes=route.duration_minutes, walking_minutes=route.walking_minutes)
+                            duration_minutes=route.duration_minutes, walking_minutes=route.walking_minutes,
+                            max_continuous_walking_minutes=route.max_continuous_walking_minutes)
                 previous = node
         return facts
 

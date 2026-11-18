@@ -3,8 +3,17 @@
 import type { Trip } from '../../types/trip'
 import { request } from '../request'
 
+export interface JoinRequest {
+  user_id: string
+  nickname: string
+  requested_at: string
+  status: 'pending' | 'approved' | 'rejected' | 'expired'
+}
+
 export const memberApi = {
   remove: (tripId: string, memberId: string) => request<Trip>(`/api/trips/${tripId}/members/${memberId}`, { method: 'DELETE' }),
-  joinRequests: (tripId: string) => request<Array<{ user_id: string; nickname: string; requested_at: string }>>(`/api/trips/${tripId}/join-requests`),
+  leave: (tripId: string) => request<void>(`/api/trips/${encodeURIComponent(tripId)}/membership`, { method: 'DELETE' }),
+  joinRequests: (tripId: string, includeResolved = false) =>
+    request<JoinRequest[]>(`/api/trips/${encodeURIComponent(tripId)}/join-requests${includeResolved ? '?include_resolved=true' : ''}`),
   reviewJoinRequest: (tripId: string, memberId: string, approve: boolean) => request<Trip>(`/api/trips/${tripId}/join-requests/${memberId}?approve=${approve}`, { method: 'POST' }),
 }

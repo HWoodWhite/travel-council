@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 import httpx
 
 from ..provider_settings import AMAP_BASE_URL
-from ..schemas.catalog import Evidence, Poi, Route, RouteOption, TravelSegment
+from ..schemas.catalog import Evidence, Poi, Route, RouteOption, TravelSegment, normalize_city
 
 SEARCH_DOC = "https://lbs.amap.com/api/webservice/guide/api-advanced/search"
 ROUTE_DOC = "https://lbs.amap.com/api/webservice/guide/api/direction"
@@ -126,7 +126,7 @@ class AmapCatalogClient:
                 if not isinstance(city_name, str) or not city_name.strip():
                     raise ValueError("缺少地点城市")
                 district = item.get("adname") if isinstance(item.get("adname"), str) else None
-                normalized_city = "顺德" if district == "顺德区" else city_name.removesuffix("市")
+                normalized_city = normalize_city("顺德" if district == "顺德区" else city_name)
                 typecode = str(item.get("typecode") or "")
                 inferred = {"05": "meal", "10": "hotel", "11": "attraction", "15": "transport"}.get(typecode[:2], "other")
                 type_name = item.get("type") if isinstance(item.get("type"), str) else ""

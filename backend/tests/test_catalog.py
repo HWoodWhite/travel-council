@@ -54,6 +54,34 @@ def test_seed_repeat_update_and_reopen(repo):
         reopened.connection.close()
 
 
+def test_official_destination_scopes_select_only_trusted_localities(repo):
+    import gzip
+
+    from app.schemas.catalog import CHANGBAISHAN_CORE_MCT_ID
+    from app.schemas.planning_data import PlaceQuery
+    from app.services.planning_data_service import PlanningDataService
+
+    with gzip.open(SEED.with_name("official_mct.json.gz"), "rt", encoding="utf-8") as source:
+        official = CatalogImport.model_validate_json(source.read())
+    relevant = [poi for poi in official.pois if poi.province in {"吉林", "云南"}]
+    catalog = CatalogRepository(repo)
+    catalog.import_catalog(CatalogImport(pois=relevant))
+    mountain = catalog.list_pois("长白山")
+    assert [(p.id, p.city) for p in mountain] == [(CHANGBAISHAN_CORE_MCT_ID, "长白山")]
+    assert catalog.get_poi(CHANGBAISHAN_CORE_MCT_ID).city is None
+    yanji = catalog.list_pois("延吉市")
+    assert yanji and all(p.city == "延吉" and "延吉市" in p.name for p in yanji)
+    assert set(p.id for p in yanji) < set(p.id for p in catalog.list_pois("延边朝鲜族自治州"))
+    bian = catalog.list_pois("西双版纳")
+    assert bian and {p.id for p in bian} == {p.id for p in catalog.list_pois("西双版纳傣族自治州")}
+    assert not {p.id for p in bian} & {p.id for p in catalog.list_pois("景洪")}
+    selection = PlanningDataService(repo).resolve(
+        PlaceQuery(key="mountain", city="长白山", query=mountain[0].name,
+                   selected_poi_id=mountain[0].id, categories=[mountain[0].category]),
+        allow_online=False)
+    assert selection.selected is not None and selection.selected.city == "长白山"
+
+
 def test_bad_route_rolls_back_prior_poi_update(repo):
     catalog = CatalogRepository(repo)
     data = sample()

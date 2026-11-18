@@ -40,6 +40,11 @@ export interface Trip {
   members: Member[]
 }
 
+export interface TripListItem extends Trip {
+  published_version?: number | null
+  latest_planning_status?: 'pending' | 'running' | 'waiting_for_organizer' | 'completed' | 'failed' | 'cancelled' | null
+}
+
 export interface TripCreatePayload {
   title: string
   start_date: string

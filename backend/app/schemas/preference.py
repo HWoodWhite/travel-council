@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import List, Literal, Optional
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 class PreferencePayload(BaseModel):
@@ -18,6 +18,13 @@ class PreferencePayload(BaseModel):
     accessibility_needs: Optional[str] = None
     note: Optional[str] = None
     submitted: bool = False
+
+    @field_validator("dietary_restrictions")
+    @classmethod
+    def keep_specific_dietary_requirements(cls, values: list[str]) -> list[str]:
+        tags = list(dict.fromkeys(value.strip() for value in values if value.strip()))
+        specific = [tag for tag in tags if tag != "无特殊要求"]
+        return specific or tags
 
     @model_validator(mode="after")
     def validate_availability(self):

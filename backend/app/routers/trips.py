@@ -4,15 +4,22 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from ..dependencies import get_current_user
 from ..schemas import Trip, TripCreate, User
+from ..schemas.trip import TripListItem
 from ..services import TripNotFoundError, trip_service
+from ..services.business_service import business_store
 
 
 router = APIRouter(prefix="/api/trips", tags=["trips"])
 
 
-@router.get("", response_model=List[Trip])
+@router.get("", response_model=List[TripListItem])
 def list_trips(current_user: User = Depends(get_current_user)):
-    return trip_service.list_trips(current_user)
+    progress = business_store.list_plan_progress(current_user.id)
+    trips = []
+    for trip in trip_service.list_trips(current_user):
+        version, status = progress.get(trip.id, (None, None))
+        trips.append(TripListItem(**trip.model_dump(), published_version=version, latest_planning_status=status))
+    return trips
 
 
 @router.post("", response_model=Trip, status_code=201)

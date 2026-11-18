@@ -2,22 +2,28 @@ import hashlib
 import json
 import logging
 from dataclasses import replace
+from datetime import date, datetime, timedelta
 from time import monotonic
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 from ..repositories import sqlite_repository
 from ..repositories.business_store import BusinessStore
+from ..repositories.catalog_repository import CatalogRepository
 from ..schemas import Plan, PlanResponse, PreferenceRecord, Trip
 from ..schemas.business import (
     ConfirmationPreview, ConfirmationRecord, DecisionQuestion, DecisionRecord, FeedbackRecord,
-    RunView, StoredRun, utc_now,
+    RunRequest, RunView, StoredRun, utc_now,
 )
+from ..schemas.plan import FeedbackNodeAnchor
 from ..schemas.validation import ValidationFacts
 from ..validators.business_validator import normalize_plan_costs, validate_plan
 from .planning_port import PlanningInput
-from .decision_constraints import effective_preferences
+from .decision_constraints import effective_preferences, member_place_decision
 from .b_llm_client import PlannerError
 from .itinerary_logistics import preserve_manual_logistics
+from .meal_privacy import public_meal_notes
+from .planning_preflight import PlanningRequirementsConflict
 
 logger = logging.getLogger(__name__)
 
@@ -64,7 +70,9 @@ class BusinessService:
 
     @staticmethod
     def _fingerprint(kind, payload):
-        return hashlib.sha256((kind + payload.model_dump_json()).encode()).hexdigest()
+        # Keep receipts from before the optional V1 confirmation field replayable.
+        exclude = {"expected_member_submissions"} if isinstance(payload, RunRequest) and payload.expected_member_submissions is None else None
+        return hashlib.sha256((kind + payload.model_dump_json(exclude=exclude)).encode()).hexdigest()
 
     def _existing_run(self, state, request_id, fingerprint):
         for decision in state.decisions:
@@ -79,7 +87,7 @@ class BusinessService:
 
     @staticmethod
     def _current_decisions(state):
-        return [d for d in state.decisions if d.target_version == len(state.plans) + 1]
+        return [d for d in state.decisions if d.target_version == len(state.plans) + 1 and not d.withdrawn]
 
     def _feedback_fingerprint(self, trip, state):
         feedback = sorted(self._version_feedback(trip, state), key=lambda f: f.user_id)
@@ -109,6 +117,8 @@ class BusinessService:
                 if decision.discussion_request_id == payload.request_id:
                     if decision.discussion_fingerprint != fingerprint:
                         conflict("idempotency_conflict", "同一个 request_id 不能用于不同请求")
+                    if decision.withdrawn:
+                        conflict("revision_discussion_closed", "这轮修订讨论已结束，请查看当前行程和反馈")
                     return decision
             version = len(state.plans)
             if payload.expected_version != version:
@@ -157,8 +167,16 @@ class BusinessService:
                     conflict("invalid_state", "当前阶段不能生成 V1；后续版本请使用 revise")
                 if any(d.status != "confirmed" for d in self._current_decisions(state)):
                     conflict("decisions_pending", "请先确认全部协商解读")
-                if not payload.force and len(self._preferences(trip)) < len(trip.members):
-                    conflict("preferences_pending", "仍有成员未提交需求；确认忽略后可使用 force=true")
+                submitted = {preference.user_id for preference in self._preferences(trip)}
+                submissions = {member.id: member.id in submitted for member in trip.members}
+                expected = payload.expected_member_submissions
+                if expected is not None and expected != submissions:
+                    conflict("preferences_changed", "小队成员或需求提交状态已变化。请查看最新名单并重新确认后再生成。")
+                if not all(submissions.values()):
+                    if not payload.force:
+                        conflict("preferences_pending", "仍有成员未提交需求。请等待提交，或在小队页确认跳过后再生成。")
+                    if expected is None:
+                        conflict("preferences_confirmation_required", "请在小队页查看当前未提交成员并重新确认后再生成。")
             else:
                 if version >= 3:
                     conflict("version_limit", "最多生成 V3；请协商确认后手工调整")
@@ -187,14 +205,15 @@ class BusinessService:
     def _context(self, trip, state, run):
         snapshot = self.store.get_input_snapshot(trip.id, run.id)
         if snapshot is not None:
+            decisions = [DecisionRecord.model_validate(d) for d in snapshot["decisions"] if not d.get("withdrawn")]
             return PlanningInput(
                 trip=Trip.model_validate(snapshot["trip"]), target_version=run.target_version, run_id=run.id,
                 preferences=effective_preferences(
                     [PreferenceRecord.model_validate(p) for p in snapshot["preferences"]],
-                    [DecisionRecord.model_validate(d) for d in snapshot["decisions"]], run.target_version),
+                    decisions, run.target_version),
                 previous_plan=Plan.model_validate(snapshot["previous_plan"]) if snapshot["previous_plan"] else None,
                 feedback=[FeedbackRecord.model_validate(f) for f in snapshot["feedback"]],
-                decisions=[DecisionRecord.model_validate(d) for d in snapshot["decisions"]],
+                decisions=decisions,
             )
         # Pre-upgrade tasks have no trustworthy historical input snapshot.
         return PlanningInput(
@@ -202,7 +221,7 @@ class BusinessService:
             preferences=effective_preferences(self._preferences(trip), state.decisions, run.target_version),
             previous_plan=state.plans[-1].model_copy(deep=True) if state.plans else None,
             feedback=self._version_feedback(trip, state),
-            decisions=[d.model_copy(deep=True) for d in state.decisions],
+            decisions=[d.model_copy(deep=True) for d in state.decisions if not d.withdrawn],
         )
 
     def _still_active(self, trip, state, run_id):
@@ -273,7 +292,7 @@ class BusinessService:
                 plan.id = f"{trip_id}-v{run.target_version}"
                 plan.trip_id, plan.version = trip_id, run.target_version
                 facts = self.facts_provider(context.trip, plan)
-                normalize_plan_costs(plan, facts)
+                normalize_plan_costs(plan, facts, preserve_source_warnings=True)
                 issues = validate_plan(plan, context.trip, context.preferences, facts)
                 with self.store.transaction(trip_id) as (trip, state):
                     if not self._still_active(trip, state, run_id):
@@ -314,6 +333,10 @@ class BusinessService:
                     run.error = "规划服务处理失败，请重新发起生成任务"
                 run.updated_at = utc_now()
                 trip.status = run.previous_status
+                if isinstance(error, PlanningRequirementsConflict) and run.kind == "generate" and not state.plans:
+                    trip.status = "collecting"
+                    for prior_decision in self._current_decisions(state):
+                        prior_decision.withdrawn = True
                 if run.decision_id:
                     next(d for d in state.decisions if d.id == run.decision_id).status = "pending"
                 state.active_run_id = None
@@ -343,8 +366,28 @@ class BusinessService:
                 plan = next((p for p in state.plans if p.version == version), None)
                 if plan is None:
                     raise BusinessError(404, "plan_not_found", "指定版本不存在")
-            return PlanResponse(trip_id=trip_id, version=plan.version, plan=plan,
-                                manual_revision=state.manual_revision if plan.version == len(state.plans) else 0)
+            manual_revision = state.manual_revision if plan.version == len(state.plans) else 0
+            original_feedback_nodes = None
+            if manual_revision and len(state.manual_history) == manual_revision:
+                original = state.manual_history[0]
+                if (original.id, original.trip_id, original.version) == (plan.id, trip_id, plan.version):
+                    original_feedback_nodes = self._feedback_node_anchors(trip, original)
+            return PlanResponse(trip_id=trip_id, version=plan.version, plan=public_meal_notes(plan),
+                                manual_revision=manual_revision, original_feedback_nodes=original_feedback_nodes)
+
+    @staticmethod
+    def _feedback_node_anchors(trip, original):
+        try:
+            first_day = date.fromisoformat(trip.start_date)
+        except ValueError:
+            first_day = None
+        anchors = []
+        for day in original.days:
+            day_date = (first_day + timedelta(days=day.day - 1)).isoformat() if first_day else None
+            anchors.extend(FeedbackNodeAnchor(node_id=node.id, day=day.day, date=day_date,
+                                              title=node.title, start_time=node.start_time, end_time=node.end_time)
+                           for node in day.nodes)
+        return anchors
 
     def list_versions(self, trip_id, user):
         with self.store.transaction(trip_id) as (trip, state):
@@ -358,6 +401,49 @@ class BusinessService:
         member_ids = {member.id for member in trip.members}
         return [f for f in state.feedback.values() if f.version == len(state.plans) and f.user_id in member_ids]
 
+    def _close_revision_discussion(self, trip, state, reason):
+        """Keep superseded decision IDs and receipts, while ending their workflow."""
+        target = len(state.plans) + 1
+        for decision in self._current_decisions(state):
+            decision.withdrawn = True
+        for run in state.runs.values():
+            if run.target_version == target and (
+                run.kind == "revise" and run.status == "waiting_for_organizer"
+                or run.kind == "interpret" and run.id == state.active_run_id
+            ):
+                run.status = "cancelled"
+                run.error = reason
+                run.updated_at = utc_now()
+                if run.id == state.active_run_id:
+                    state.active_run_id = None
+        trip.status = "reviewing"
+
+    def leave_trip(self, trip_id, user):
+        with self.store.transaction(trip_id) as (trip, state):
+            if trip.organizer_id == user.id:
+                conflict("organizer_cannot_leave", "发起人不能退出自己的旅行")
+            member = next((item for item in trip.members if item.id == user.id), None)
+            if member is None or not self.repo.has_membership(trip_id, user.id):
+                previous = self.repo.get_join_request(trip_id, user.id)
+                if previous is not None and previous["status"] == "left":
+                    return
+                raise BusinessError(403, "not_member", "你不是这场旅行的成员")
+            end_at = datetime.fromisoformat(f"{trip.end_date or trip.start_date}T{trip.end_time or '23:59'}")
+            now = datetime.now(ZoneInfo("Asia/Shanghai")).replace(tzinfo=None)
+            if trip.status == "dissolved" or end_at < now:
+                conflict("invalid_state", "旅行已经结束或解散，可从旅行列表归档")
+            if state.active_run_id or trip.status in {"planning", "revising"} or (
+                trip.status == "awaiting_decision" and not state.plans
+            ):
+                conflict("run_in_progress", "规划或协商任务正在处理，请等待该阶段结束后退出")
+            self.repo.remove_membership(trip_id, user.id, connection=self.repo.connection)
+            self.repo.save_join_request(trip_id, user.id, member.nickname, "left", connection=self.repo.connection)
+            trip.members = [item for item in trip.members if item.id != user.id]
+            if state.plans and trip.status == "awaiting_decision":
+                self._close_revision_discussion(trip, state, "小队成员已变化，本轮修订讨论已结束")
+            elif trip.status == "manual_resolution" and not any(f.decision == "needs_changes" for f in self._version_feedback(trip, state)):
+                trip.status = "reviewing"
+
     def submit_feedback(self, trip_id, user, payload):
         with self.store.transaction(trip_id) as (trip, state):
             self._authorize(trip, user)
@@ -366,12 +452,28 @@ class BusinessService:
                 conflict("stale_version", "只能反馈当前版本，请刷新行程")
             if trip.status not in {"reviewing", "manual_resolution", "awaiting_decision"}:
                 conflict("invalid_state", "当前阶段不再接受反馈")
-            if trip.status == "awaiting_decision" and state.active_run_id:
+            key = f"{plan.version}:{user.id}"
+            existing = state.feedback.get(key)
+            values = payload.model_dump()
+            close_discussion = (
+                trip.status == "awaiting_decision" and payload.decision == "accept"
+                and any(d.kind == "revision" for d in self._current_decisions(state))
+                and not any(f.decision == "needs_changes" and f.user_id != user.id
+                            for f in self._version_feedback(trip, state))
+            )
+            if existing and all(getattr(existing, field) == value for field, value in values.items()):
+                if close_discussion:
+                    self._close_revision_discussion(trip, state, "当前没有修改意见，本轮修订讨论已结束")
+                return existing
+            if trip.status == "awaiting_decision" and state.active_run_id and not close_discussion:
                 conflict("run_in_progress", "正在解读结论，请等待完成后再更新反馈")
             if payload.node_id and payload.node_id not in {n.id for d in plan.days for n in d.nodes}:
                 raise BusinessError(422, "unknown_node", "反馈关联的节点不存在")
-            record = FeedbackRecord(**payload.model_dump(), user_id=user.id, version=plan.version)
-            state.feedback[f"{plan.version}:{user.id}"] = record
+            record = FeedbackRecord(**values, user_id=user.id, version=plan.version)
+            state.feedback[key] = record
+            if close_discussion:
+                self._close_revision_discussion(trip, state, "当前没有修改意见，本轮修订讨论已结束")
+                return record
             for decision in self._current_decisions(state):
                 if decision.kind == "revision":
                     decision.status = "pending"
@@ -394,7 +496,9 @@ class BusinessService:
                 return state.feedback.get(f"{version}:{user.id}")
             if f"{version}:{user.id}" not in state.feedback:
                 conflict("own_feedback_required", "请先提交自己对该版本的反馈，再查看全员意见")
-            feedback = [f for f in state.feedback.values() if f.version == version]
+            feedback = self._version_feedback(trip, state) if version == plan.version else [
+                f for f in state.feedback.values() if f.version == version
+            ]
             return {"version": version, "feedback": feedback,
                     "pending_member_ids": [m.id for m in trip.members if not any(f.user_id == m.id for f in feedback)]}
 
@@ -479,13 +583,46 @@ class BusinessService:
             candidate.warnings = list(dict.fromkeys(candidate.warnings + [i.message for i in issues if i.severity == "warning"]))
             state.plans[-1] = candidate
             state.manual_revision += 1
-            return {"plan": candidate, "manual_revision": state.manual_revision, "validation_issues": issues,
+            return {"plan": public_meal_notes(candidate), "manual_revision": state.manual_revision, "validation_issues": issues,
                     "confirmation_applies_to_original": True}
 
     def get_decisions(self, trip_id, user):
         with self.store.transaction(trip_id) as (trip, state):
             self._authorize(trip, user, organizer=True)
             return self._current_decisions(state)
+
+    def _member_decisions(self, trip, state, user):
+        preference = self.repo.get_preference(trip.id, user.id)
+        if preference is None or not preference.submitted:
+            return []
+        catalog = CatalogRepository(self.repo)
+        views = []
+        for index, decision in enumerate(state.decisions):
+            if decision.kind not in {"place_selection", "hard_conflict"} or decision.withdrawn:
+                continue
+            if decision.target_version > len(state.plans) and trip.status not in {"awaiting_decision", "planning", "revising"}:
+                continue
+            effective, = effective_preferences([preference], state.decisions[:index], decision.target_version)
+            if view := member_place_decision(decision, effective, catalog):
+                views.append(view)
+        return views
+
+    def get_member_decisions(self, trip_id, user):
+        with self.store.transaction(trip_id) as (trip, state):
+            self._authorize(trip, user)
+            return self._member_decisions(trip, state, user)
+
+    def acknowledge_member_decision(self, trip_id, decision_id, user, payload):
+        with self.store.transaction(trip_id) as (trip, state):
+            self._authorize(trip, user)
+            view = next((view for view in self._member_decisions(trip, state, user) if view.id == decision_id), None)
+            if view is None:
+                raise BusinessError(404, "decision_not_found", "未找到影响你需求的协商记录")
+            if view.status != "confirmed" or view.revision != payload.expected_revision:
+                conflict("stale_decision", "这项取舍尚未确认或已经更新，请查看最新安排")
+            decision = next(d for d in state.decisions if d.id == decision_id)
+            decision.member_acknowledgements[user.id] = view.revision
+            return view.model_copy(update={"acknowledged": True})
 
     def submit_consensus(self, trip_id, decision_id, user, payload):
         fingerprint = self._fingerprint("interpret:" + decision_id, payload)
@@ -500,7 +637,7 @@ class BusinessService:
             decision = next((d for d in state.decisions if d.id == decision_id), None)
             if decision is None:
                 raise BusinessError(404, "decision_not_found", "待决策事项不存在")
-            if decision.target_version != len(state.plans) + 1:
+            if decision.withdrawn or decision.target_version != len(state.plans) + 1:
                 conflict("stale_decision", "这条协商记录属于旧版本，请查看当前讨论")
             if decision.status == "confirmed" or decision.revision != payload.expected_revision:
                 conflict("stale_decision", "协商记录已变化，请刷新后重试")
@@ -527,7 +664,7 @@ class BusinessService:
             decision = next((d for d in state.decisions if d.id == decision_id), None)
             if decision is None:
                 raise BusinessError(404, "decision_not_found", "待决策事项不存在")
-            if decision.target_version != len(state.plans) + 1:
+            if decision.withdrawn or decision.target_version != len(state.plans) + 1:
                 conflict("stale_decision", "这条协商记录属于旧版本，请查看当前讨论")
             if decision.kind == "revision" and decision.feedback_fingerprint != self._feedback_fingerprint(trip, state):
                 conflict("stale_consensus", "成员反馈已变化，请重新提交并确认小队结论")

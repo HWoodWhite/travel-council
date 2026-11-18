@@ -20,7 +20,7 @@
         <view class="section-head"><view><text :class="['status-dot', group.key]" />{{ group.label }}</view><text>{{ groupedTrips[group.key].length }} 场</text></view>
         <view v-for="trip in groupedTrips[group.key]" :key="trip.id" :class="['trip-card', group.key]" @click="openTrip(trip.id)">
           <view class="trip-top">
-            <view><text class="trip-state">{{ trip.dissolved ? '已解散' : group.badge }}</text><text class="trip-title">{{ trip.title }}</text></view>
+            <view><text class="trip-state">{{ trip.dissolved ? '已解散' : group.badge }}</text><text v-if="trip.progressText" class="progress-state">{{ trip.progressText }}</text><text class="trip-title">{{ trip.title }}</text></view>
             <view v-if="trip.canDelete" class="delete-area">
               <button class="trash-button" @tap.stop="archiveTrip(trip)" aria-label="删除旅行"><view class="trash-lid" /><view class="trash-body" /></button>
               <text v-if="trip.dissolved">已被解散，可删除</text>
@@ -39,7 +39,7 @@
               </view>
             </view>
             <text>{{ trip.memberText }}</text>
-            <text class="trip-action">{{ trip.actionText }}</text>
+            <text class="trip-action" @tap.stop="openTrip(trip.id, trip.destination)">{{ trip.actionText }}</text>
           </view>
         </view>
       </view>
@@ -57,7 +57,8 @@ import AppHeader from '../../components/AppHeader.vue'
 import { resolveAssetUrl } from '../../services/request'
 import { ensureLogin } from '../../services/modules/auth'
 import { tripApi } from '../../services/modules/trips'
-import type { Member, Trip } from '../../types/trip'
+import { describeTripProgress } from '../../services/trip-progress'
+import type { Member, TripListItem } from '../../types/trip'
 
 type GroupKey = 'ongoing' | 'upcoming' | 'ended'
 interface TravelCard {
@@ -67,6 +68,8 @@ interface TravelCard {
   cities: string[]
   memberText: string
   actionText: string
+  progressText: string
+  destination: string
   group: GroupKey
   members: Member[]
   canDelete: boolean
@@ -101,9 +104,9 @@ function openCreate() {
   uni.navigateTo({ url: '/pages/create/create' })
 }
 
-function openTrip(tripId: string) {
+function openTrip(tripId: string, destination = 'room') {
   uni.setStorageSync('currentTripId', tripId)
-  uni.navigateTo({ url: `/pages/room/room?tripId=${tripId}` })
+  uni.navigateTo({ url: `/pages/${destination}/${destination}?tripId=${encodeURIComponent(tripId)}` })
 }
 
 function archiveTrip(trip: TravelCard) {
@@ -142,19 +145,22 @@ function dissolveTrip(trip: TravelCard) {
   })
 }
 
-function toTravelCard(trip: Trip): TravelCard {
+function toTravelCard(trip: TripListItem): TravelCard {
   const now = Date.now()
   const startAt = new Date(`${trip.start_date}T${trip.start_time}:00`).getTime()
   const endAt = new Date(`${trip.end_date || trip.start_date}T${trip.end_time || '23:59'}:00`).getTime()
   const dissolved = trip.status === 'dissolved'
   const group: GroupKey = dissolved || endAt < now ? 'ended' : startAt > now ? 'upcoming' : 'ongoing'
+  const progress = describeTripProgress(trip)
   return {
     id: trip.id,
     title: trip.title,
     dateText: `${trip.start_date} ${trip.start_time} — ${trip.end_date || ''} ${trip.end_time || ''}`,
     cities: trip.cities.map((stop) => stop.city),
     memberText: `${trip.members.length} 位成员`,
-    actionText: dissolved ? '查看旅行记录' : group === 'ended' || trip.status === 'confirmed' ? '查看最终行程' : group === 'upcoming' ? '查看准备进度' : '继续规划',
+    actionText: progress.action,
+    progressText: progress.label,
+    destination: progress.destination,
     group,
     members: trip.members,
     canDelete: dissolved || endAt < now,
@@ -191,6 +197,7 @@ onUnload(stopRefreshing)
 .add-button{padding:0;display:flex;align-items:center;justify-content:center;line-height:1}
 .add-button::after{border:0}
 .add-button text{display:block;font-size:40rpx;font-weight:400;line-height:1;transform:translateY(-1rpx)}
+.progress-state{display:inline-flex;margin-left:10rpx;padding:8rpx 13rpx;border-radius:99rpx;background:#eaf4e8;color:#355e46;font-size:20rpx;font-weight:750}
 /* 真机可读性：在不改变信息层级的前提下整体放大正文与操作文字。 */
 .content{padding-left:34rpx;padding-right:34rpx}.eyebrow{font-size:20rpx}.title{font-size:54rpx}.subtitle{font-size:24rpx;line-height:1.5}.add-button{width:82rpx;height:82rpx;line-height:82rpx;font-size:46rpx}.search{height:94rpx;padding:0 26rpx}.search>text{font-size:35rpx}.search input{font-size:25rpx}.summary view{padding:22rpx 10rpx}.summary text:first-child{font-size:34rpx}.summary text:last-child{font-size:20rpx}.section-head{font-size:22rpx}.section-head view{font-size:32rpx}.trip-card{padding:32rpx}.trip-state{font-size:20rpx;padding:8rpx 15rpx}.trip-title{font-size:35rpx;line-height:1.35}.trip-date{font-size:24rpx;line-height:1.5}.cities text{font-size:22rpx;padding:9rpx 15rpx}.trip-bottom{font-size:22rpx;gap:8rpx}.avatars view{width:48rpx;height:48rpx;margin-right:-9rpx;border:3rpx solid white;border-radius:50%;background:#e5efe2;display:flex;align-items:center;justify-content:center;overflow:hidden}.avatars image{width:100%;height:100%}.avatars text{font-size:22rpx}.trip-action{margin-left:auto;color:#2e8050;font-weight:800}.delete-area{display:flex;flex-direction:column;align-items:flex-end;gap:5rpx;max-width:150rpx}.delete-area>text{font-size:18rpx;line-height:1.3;color:#9aa29d;text-align:right}.trash-button,.dissolve-button{width:62rpx;height:58rpx;margin:0;padding:0;border-radius:19rpx;background:#edf0ed;color:#737d76;display:flex;align-items:center;justify-content:center}.trash-button{flex-direction:column}.dissolve-button{width:78rpx;font-size:20rpx;font-weight:750;line-height:1}.trash-lid{width:25rpx;height:5rpx;border-radius:3rpx;background:#7d8780;margin-bottom:3rpx;position:relative}.trash-lid::before{content:'';position:absolute;width:11rpx;height:4rpx;border-radius:3rpx 3rpx 0 0;background:#7d8780;left:7rpx;top:-5rpx}.trash-body{width:20rpx;height:23rpx;border:4rpx solid #7d8780;border-top:0;border-radius:0 0 5rpx 5rpx}.empty text:nth-child(2){font-size:30rpx}.empty text:last-child{font-size:22rpx}
 </style>

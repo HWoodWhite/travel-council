@@ -38,6 +38,19 @@ test('warning summaries retain all distinct details without changing confirmatio
   assert.deepEqual(sut.groupPlanWarnings(['', '  ']), [])
 })
 
+test('incomplete day, meal and destination remain visible with their own source details', () => {
+  const warnings = [
+    '待核实｜行程完整性：第1天未排入可核对的游览地点。',
+    '待核实｜行程完整性：第2天有餐厅待选。本轮查询受限（项目高德额度已用完）。',
+    '待核实｜行程完整性：「延吉」缺少可用的游览地点。',
+  ]
+  const [group] = sut.groupPlanWarnings(warnings)
+  assert.equal(group.title, '行程完整性')
+  assert.deepEqual(new Set(group.items.map(item => item.subject)), new Set(['第1天', '第2天', '延吉']))
+  assert.equal(group.items.find(item => item.subject === '第2天').state, 'lookup')
+  assert.deepEqual(group.details, warnings)
+})
+
 function warningPanel(t, initialSelection = null) {
   const scope = sut.effectScope()
   t.after(() => scope.stop())
@@ -106,6 +119,48 @@ test('positive custom estimate is shown and included in the total', () => {
 test('a verified zero ticket differs from an unknown zero', () => {
   assert.equal(sut.nodeCostText(node('a', { estimated_cost: 0, cost_status: 'verified' })), '已核实 ¥0')
   assert.match(sut.nodeCostText(node('a', { poi_id: null, estimated_cost: 0, cost_status: 'verified' })), /待核实/)
+})
+
+test('restaurant association uses a personal reference amount and never uses the ticket field', () => {
+  const meal = { category: 'meal', id: 'restaurant', name: '本地菜', city: '广州',
+    reference_cost_cny: 68, ticket_cny: 7 }
+  const draft = plan(), edited = draft.days[0].nodes[0]
+  sut.attachCatalogPoi(edited, meal, ['广州', '佛山'])
+  assert.deepEqual([edited.poi_id, edited.type, edited.title, edited.estimated_cost, edited.cost_status],
+    ['restaurant', 'meal', '本地菜', 68, 'estimated'])
+  assert.match(sut.nodeCostText(edited), /估算 ¥68/)
+  assert.equal(sut.catalogPoiCost({ ...meal, category: 'museum', ticket_cny: 0 }), 0)
+
+  sut.attachCatalogPoi(edited, { ...meal, reference_cost_cny: null }, ['广州', '佛山'])
+  assert.equal(edited.estimated_cost, 0)
+  assert.equal(edited.cost_status, 'unknown')
+  assert.match(sut.nodeCostText(edited), /费用待核实/)
+  assert.deepEqual(codes(draft), [])
+  sut.setNodeCostEstimate(edited, '39.50')
+  assert.equal(edited.estimated_cost, 39.5)
+  assert.equal(edited.cost_status, 'estimated')
+  sut.setNodeCostEstimate(edited, 'invalid')
+  assert.ok(codes(draft).includes('negative_cost'))
+  sut.setNodeCostEstimate(edited, ' ')
+  assert.equal(edited.estimated_cost, 0)
+  assert.equal(edited.cost_status, 'unknown')
+  assert.deepEqual(codes(draft), [])
+})
+
+test('a restaurant edit subtotal includes current route fares for the server to reconcile', () => {
+  const base = plan(), draft = structuredClone(base)
+  base.days[0].transfers = [{ selected_mode: 'transit', options: [
+    { mode: 'walking', reference_cost_per_member_cny: 0 },
+    { mode: 'transit', reference_cost_per_member_cny: 6 },
+  ] }]
+  sut.attachCatalogPoi(draft.days[0].nodes[0], { category: 'meal', id: 'restaurant', name: '本地菜', city: '广州',
+    reference_cost_cny: 68, ticket_cny: null }, ['广州', '佛山'])
+  draft.estimated_cost_per_member = sut.calculateNodeCostTotal(draft)
+  assert.equal(draft.estimated_cost_per_member, 88)
+  assert.ok(codes(draft, trip, base).includes('underestimated_cost'))
+  draft.estimated_cost_per_member = sut.calculateManualCostSubtotal(draft, base)
+  assert.equal(draft.estimated_cost_per_member, 94)
+  assert.deepEqual(codes(draft, trip, base), [])
 })
 
 test('cloning isolates nodes, warning lists and inspiration links from the published plan', () => {

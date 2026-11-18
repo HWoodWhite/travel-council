@@ -1,7 +1,8 @@
 """Atomic catalog imports and bounded, indexed queries. No HTTP or AI calls."""
 from datetime import datetime, timezone
 
-from ..schemas.catalog import CatalogImport, Poi, Route, normalize_province, normalize_city
+from ..schemas.catalog import (CHANGBAISHAN_CORE_MCT_ID, CatalogImport, Poi, Route, normalize_province,
+                               normalize_city, project_poi_city)
 
 
 class CatalogRepository:
@@ -64,10 +65,25 @@ class CatalogRepository:
         city = normalize_city(city) if city is not None else None
         sql, args = "SELECT payload FROM catalog_pois", []
         conditions = []
-        for column, value in (("city", city), ("province", province), ("category", category)):
+        for column, value in (("province", province), ("category", category)):
             if value is not None:
                 conditions.append(column + "=?")
                 args.append(value.strip())
+        if city is not None:
+            matches = ["city IN (?, ?)"]
+            args.extend((city, city + "市"))
+            if city == "长白山":
+                matches.append("(id=? AND province='吉林')")
+                args.append(CHANGBAISHAN_CORE_MCT_ID)
+            elif city == "延吉":
+                matches.append("(city='延边朝鲜族自治州' AND province='吉林' AND "
+                               "((id LIKE 'mct:%' AND json_extract(payload, '$.name') LIKE '%延吉市%') OR "
+                               "(json_extract(payload, '$.provider')='amap' AND json_extract(payload, '$.district')='延吉市')))")
+            elif city == "西双版纳":
+                matches.extend(("city IN ('西双版纳傣族自治州','西双版纳州')",
+                                "(city='' AND province='云南' AND id LIKE 'mct:%' "
+                                "AND json_extract(payload, '$.name') LIKE '西双版纳%')"))
+            conditions.append("(" + " OR ".join(matches) + ")")
         if keyword:
             # Match names only, rather than notes/source URLs. Escape LIKE syntax.
             conditions.append("(json_extract(payload, '$.name') LIKE ? ESCAPE '\\' OR "
@@ -78,7 +94,8 @@ class CatalogRepository:
             sql += " WHERE " + " AND ".join(conditions)
         with self.repository.lock:
             rows = self.repository.connection.execute(sql + " ORDER BY id LIMIT ? OFFSET ?", (*args, limit, offset)).fetchall()
-        return [Poi.model_validate_json(row[0]) for row in rows]
+        records = [Poi.model_validate_json(row[0]) for row in rows]
+        return records if city is None else [match for poi in records if (match := project_poi_city(poi, city)) is not None]
 
     def get_poi(self, poi_id):
         from .planning_data_repository import PlanningDataRepository

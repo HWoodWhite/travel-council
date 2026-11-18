@@ -18,6 +18,8 @@ def normalize_province(value: str | None) -> str | None:
 
 def normalize_city(value: str) -> str:
     value = value.strip()
+    if value in {"西双版纳傣族自治州", "西双版纳州"}:
+        return "西双版纳"
     return "顺德" if value in {"顺德区", "佛山市顺德区", "顺德"} else value.removesuffix("市")
 
 
@@ -147,6 +149,28 @@ class Poi(CatalogModel):
         return value
 
 
+# The public MCT snapshot has a single exact core scenic-area record with no city.
+# This does not assign every POI containing “长白山” to one administrative city.
+CHANGBAISHAN_CORE_MCT_ID = "mct:0ca8fa732bcc65bd75584399"
+
+
+def project_poi_city(poi: Poi, requested: str) -> Poi | None:
+    """Return a planning view only when the existing row supports this destination."""
+    city = normalize_city(requested)
+    stored = normalize_city(poi.city or "")
+    if not city:
+        return poi if not stored else None
+    official = poi.id.startswith("mct:")
+    if (stored == city
+            or city == "长白山" and poi.id == CHANGBAISHAN_CORE_MCT_ID and poi.province == "吉林"
+            or city == "延吉" and stored == "延边朝鲜族自治州" and poi.province == "吉林"
+            and (official and "延吉市" in poi.name or poi.provider == "amap" and poi.district == "延吉市")
+            or city == "西双版纳" and not stored and poi.province == "云南" and official
+            and poi.name.startswith("西双版纳")):
+        return poi if poi.city == city else poi.model_copy(update={"city": city})
+    return None
+
+
 class TravelSegment(CatalogModel):
     kind: Literal["walking", "transit", "driving", "rail", "unknown"]
     duration_seconds: float | None = Field(default=None, ge=0)
@@ -187,6 +211,15 @@ class Route(CatalogModel):
     origin_location_used: tuple[float, float] | None = None
     destination_location_used: tuple[float, float] | None = None
     entrance_coordinates_used: bool = False
+
+    @property
+    def max_continuous_walking_minutes(self) -> int | None:
+        if self.mode == "walking":
+            return self.walking_minutes if self.walking_minutes is not None else self.duration_minutes
+        primary = next((option for option in self.alternatives if option.provider_index == 0), None)
+        if primary is not None and primary.max_continuous_walking_minutes is not None:
+            return primary.max_continuous_walking_minutes
+        return 0 if self.walking_minutes == 0 else None
 
     @field_validator("departure_time")
     @classmethod

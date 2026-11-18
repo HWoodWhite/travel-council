@@ -19,9 +19,13 @@
 
       <view class="card">
         <view class="card-head"><text>小队成员</text><text class="badge warn">{{ trip.members.length }} / 6 人</text></view>
-        <view v-if="canManage && joinRequests.length" class="join-requests">
-          <text class="request-heading">等待审批的重新加入申请</text>
-          <view v-for="request in joinRequests" :key="request.user_id" class="request-row"><text>{{ request.nickname }}</text><view><button @click="reviewRequest(request.user_id,false)">拒绝</button><button class="approve" @click="reviewRequest(request.user_id,true)">同意</button></view></view>
+        <view v-if="isOrganizer && joinRequests.length" class="join-requests">
+          <text class="request-heading">重新加入申请</text>
+          <view v-for="request in joinRequests" :key="request.user_id" class="request-row">
+            <text>{{ request.nickname }}</text>
+            <view v-if="canManage && request.status === 'pending'"><button @click="reviewRequest(request.user_id,false)">拒绝</button><button class="approve" @click="reviewRequest(request.user_id,true)">同意</button></view>
+            <text v-else>{{ joinRequestDisplay[request.status] }}</text>
+          </view>
         </view>
         <view v-for="member in trip.members" :key="member.id" class="member-row">
           <view class="avatar">
@@ -36,6 +40,7 @@
         <text v-else-if="myMember && !myMember.submitted && trip.status !== 'dissolved'" class="locked-note">原始需求已锁定，后续调整请通过行程反馈与协商提出。</text>
         <text v-if="memberError" class="planning-error">{{ memberError }}</text>
         <text class="sync-tip">成员状态每 5 秒自动同步，也可以下拉刷新</text>
+        <button v-if="canLeave" class="kick" :loading="leaving" :disabled="leaving" @click="leaveTrip">退出旅行</button>
       </view>
 
       <view class="developer-note">成员分别填写自己的需求；这里只展示完成状态，具体内容由系统统一整理。</view>
@@ -44,8 +49,8 @@
         <text class="planning-copy">{{ planningDescription }}</text>
         <text v-if="visibleRun?.retry_count && planningStatus === 'running'" class="planning-copy">正在进行第 {{ visibleRun.retry_count }} 次内部修复。</text>
         <text v-if="visibleRun?.error && ['failed', 'cancelled'].includes(planningStatus)" class="planning-error">{{ runFailureMessage }}</text>
-        <view v-if="visibleRun?.validation_issues.length && trip.status !== 'dissolved'" class="validation-list">
-          <text v-for="(issue, index) in visibleRun.validation_issues" :key="`${issue.code}-${index}`" :class="['validation-item', issue.severity]">{{ issue.severity === 'error' ? '需处理：' : '待核实：' }}{{ issue.message }}</text>
+        <view v-if="visibleValidationIssues.length && trip.status !== 'dissolved'" class="validation-list">
+          <text v-for="(issue, index) in visibleValidationIssues" :key="`${issue.code}-${index}`" :class="['validation-item', issue.severity]">{{ issue.severity === 'error' ? '需处理：' : '待核实：' }}{{ issue.message }}</text>
         </view>
         <text v-if="runError && trip.status !== 'dissolved'" class="planning-error">{{ runError }}</text>
         <text v-if="versionsError" class="planning-error">{{ versionsError }}</text>
@@ -53,6 +58,18 @@
           <button v-if="hasPublishedPlan" class="plan-button" @click="openPlan">查看{{ latestVersion ? ` V${latestVersion}` : '' }}完整行程</button>
           <button v-if="canRecoverSubmission" class="retry-button" :loading="busy" :disabled="busy || preparingGeneration" @click="generate">确认上次提交结果</button>
           <button v-if="trip.status !== 'dissolved'" class="refresh-button" :loading="refreshing || roomRefreshing" :disabled="refreshing || roomRefreshing || busy" @click="refreshPlanningStatus">刷新进度</button>
+        </view>
+      </view>
+      <view v-if="memberDecisions.length || memberDecisionError" class="card decisions-card">
+        <view class="card-head"><text>与你的地点需求有关的协商</text></view>
+        <text v-if="memberDecisionError" class="planning-error">{{ memberDecisionError }}</text>
+        <view v-for="decision in memberDecisions" :key="decision.id" class="decision-item">
+          <text class="decision-heading">V{{ decision.target_version }} · {{ decision.status === 'confirmed' ? '发起人已确认' : '等待发起人确认' }}</text>
+          <text v-for="effect in decision.effects" :key="effect.requirement + effect.term" class="decision-text">{{ memberEffectText(effect) }}</text>
+          <text v-if="decision.acknowledged" class="decision-confirmed">你已知悉本次取舍</text>
+          <view v-else-if="decision.status === 'confirmed'" class="decision-actions">
+            <button :loading="memberDecisionBusy === decision.id" :disabled="Boolean(memberDecisionBusy)" @click="acknowledgeMemberDecision(decision)">我已知悉</button>
+          </view>
         </view>
       </view>
       <view v-if="canViewDecisions" class="card decisions-card">
@@ -110,8 +127,9 @@
 import { computed, ref, watch } from 'vue'
 import { onHide, onLoad, onPullDownRefresh, onShareAppMessage, onShow, onUnload } from '@dcloudio/uni-app'
 import { api } from '../../services/api'
-import { memberApi } from '../../services/modules/members'
+import { memberApi, type JoinRequest } from '../../services/modules/members'
 import { planApi } from '../../services/modules/plans'
+import { decisionApi } from '../../services/modules/decisions'
 import { ensureLogin } from '../../services/modules/auth'
 import { ApiError, resolveAssetUrl } from '../../services/request'
 import { usePlanningRun } from '../../composables/usePlanningRun'
@@ -120,7 +138,7 @@ import { useRevisionRun } from '../../composables/useRevisionRun'
 import { canContinueDecisionGeneration } from '../../services/planning-status'
 import { feedbackApi } from '../../services/modules/feedback'
 import type { Trip } from '../../types/contracts'
-import type { DecisionRecord, RunStatus, RunView } from '../../types/business'
+import type { DecisionRecord, MemberDecisionView, MemberPlaceEffect, RunRequest, RunStatus, RunView } from '../../types/business'
 import type { FeedbackOverview } from '../../types/feedback'
 
 const trip = ref<Trip | null>(null)
@@ -165,12 +183,17 @@ const publishedVersionCount = ref<number | null>(null)
 const latestVersion = ref<number | null>(null)
 const versionsError = ref('')
 const memberError = ref('')
+const memberDecisions = ref<MemberDecisionView[]>([])
+const memberDecisionError = ref('')
+const memberDecisionBusy = ref('')
+const leaving = ref(false)
 const decisionPaneEnabled = ref(false)
 const decisionAction = ref('')
 const decisionUiError = ref('')
 interface DecisionDraft { revision: number; text: string; selected: number | null; dirty: boolean }
 const decisionDrafts = ref<Record<string, DecisionDraft>>({})
-const joinRequests = ref<Array<{ user_id: string; nickname: string; requested_at: string }>>([])
+const joinRequests = ref<JoinRequest[]>([])
+const joinRequestDisplay = { pending: '规划期间暂停审批', approved: '已同意', rejected: '已拒绝', expired: '已过期' }
 let refreshTimer: ReturnType<typeof setInterval> | null = null
 let pageVisible = false
 let visibilityEpoch = 0
@@ -187,6 +210,9 @@ const canCollect = computed(() => tripIsOpen.value && ['collecting', 'ready_to_p
   && !isActive.value && !pendingRequest.value && !busy.value)
 const canInvite = computed(() => canCollect.value)
 const canManage = computed(() => canCollect.value && isOrganizer.value)
+const canLeave = computed(() => tripIsOpen.value && !isOrganizer.value && trip.value?.id !== 'demo-trip'
+  && !['planning', 'revising'].includes(trip.value?.status || '')
+  && (trip.value?.status !== 'awaiting_decision' || hasPublishedPlan.value))
 const serverIsPlanning = computed(() => ['planning', 'revising'].includes(trip.value?.status || ''))
 const hasPublishedPlan = computed(() => (publishedVersionCount.value || 0) > 0
   || ['reviewing', 'revising', 'manual_resolution', 'confirmed'].includes(trip.value?.status || ''))
@@ -196,20 +222,32 @@ const discussionFeedback = computed(() => canViewDecisions.value && revisionFeed
 const decisionInputsLocked = computed(() => !canViewDecisions.value || preparingGeneration.value || busy.value || isActive.value
   || Boolean(generationPending.value) || submittingConsensus.value || Boolean(confirmingDecisionId.value) || interpretationActive.value)
 const allDecisionsConfirmed = computed(() => decisionsLoaded.value && canContinueDecisionGeneration(decisions.value, publishedVersionCount.value))
+const memberDecisionsConfirmed = computed(() => {
+  const published = publishedVersionCount.value
+  if (isOrganizer.value || published === null) return false
+  const current = memberDecisions.value.filter((decision) => decision.target_version === published + 1)
+  return current.length > 0 && current.every((decision) => decision.status === 'confirmed')
+})
 const canContinueGeneration = computed(() => canViewDecisions.value && allDecisionsConfirmed.value && !decisionsError.value
   && !versionsError.value && publishedVersionCount.value !== null && publishedVersionCount.value < 3
   && !busy.value && !refreshing.value && !isActive.value && !generationPending.value
   && !interpretationActive.value && !decisionsRefreshing.value && !decisionAction.value)
 const interpretationFailureMessage = computed(() => interpretationRun.value?.error?.replace('请使用新的 request_id 重试', '请重新提交结论') || '')
-const failedRun = computed(() => run.value?.status === 'failed' || run.value?.status === 'cancelled')
+const closedRevisionRun = computed(() => trip.value?.status === 'reviewing' && run.value?.kind === 'revise'
+  && ['failed', 'cancelled'].includes(run.value.status))
+const failedRun = computed(() => (run.value?.status === 'failed' || run.value?.status === 'cancelled') && !closedRevisionRun.value)
 const runFailureMessage = computed(() => run.value?.error?.replace('请使用新的 request_id 重试', '请重新发起生成任务') || '')
 const canRecoverSubmission = computed(() => Boolean(isOrganizer.value && pendingRequest.value && !isActive.value && trip.value?.status !== 'dissolved'))
 const canOfferStart = computed(() => canManage.value && !refreshing.value && publishedVersionCount.value === 0
   && !versionsError.value && !hasPublishedPlan.value && !isActive.value && !pendingRequest.value
   && run.value?.status !== 'completed' && run.value?.status !== 'waiting_for_organizer')
-const visibleRun = computed(() => trip.value?.status === 'dissolved'
+const visibleRun = computed(() => trip.value?.status === 'dissolved' || closedRevisionRun.value
   || (serverIsPlanning.value && !isActive.value)
   || (hasPublishedPlan.value && failedRun.value && (run.value?.target_version || 0) <= (publishedVersionCount.value || 0)) ? null : run.value)
+const visibleValidationIssues = computed(() => {
+  const issues = visibleRun.value?.validation_issues || []
+  return [...issues.filter((issue) => issue.severity === 'error'), ...issues.filter((issue) => issue.severity !== 'error')]
+})
 const planningStatus = computed<RunStatus | 'not_started' | 'submission_uncertain'>(() => {
   if (trip.value?.status === 'dissolved') return 'cancelled'
   if (serverIsPlanning.value) return isActive.value ? run.value?.status || 'running' : 'running'
@@ -222,15 +260,20 @@ const planningStatus = computed<RunStatus | 'not_started' | 'submission_uncertai
   if (pendingRequest.value) return 'submission_uncertain'
   return 'not_started'
 })
-const planningBadge = computed(() => busy.value ? '提交中' : ({
-  pending: '已提交', running: '进行中', completed: '已生成', failed: '未完成',
-  cancelled: '已停止', waiting_for_organizer: '待讨论',
-  not_started: '需求收集', submission_uncertain: '待确认',
-}[planningStatus.value]))
+const planningBadge = computed(() => {
+  if (busy.value) return '提交中'
+  if (planningStatus.value === 'waiting_for_organizer' && memberDecisionsConfirmed.value) return '你的取舍已确认'
+  return {
+    pending: '已提交', running: '进行中', completed: '已生成', failed: '未完成',
+    cancelled: '已停止', waiting_for_organizer: '待讨论',
+    not_started: '需求收集', submission_uncertain: '待确认',
+  }[planningStatus.value]
+})
 const planningTitle = computed(() => {
   if (trip.value?.status === 'dissolved') return '旅行已解散'
   if (trip.value?.status === 'confirmed') return '最终行程已确认'
   if (planningStatus.value === 'waiting_for_organizer' && canViewDecisions.value && allDecisionsConfirmed.value) return '协商解读已确认'
+  if (planningStatus.value === 'waiting_for_organizer' && memberDecisionsConfirmed.value) return '与你有关的安排已确认'
   return {
     pending: busy.value ? '正在提交生成任务' : '生成任务已提交',
     running: trip.value?.status === 'revising' ? '正在调整行程' : '正在生成完整行程',
@@ -244,6 +287,7 @@ const planningDescription = computed(() => {
   if (trip.value?.status === 'dissolved') return '生成已停止。已经发布的行程仍可查看。'
   if (trip.value?.status === 'confirmed') return '小队已确定执行版本，可以打开完整行程查看安排。'
   if (planningStatus.value === 'waiting_for_organizer' && canViewDecisions.value && allDecisionsConfirmed.value) return '全部解读已确认，请点击下方按钮继续生成；系统仍会检查原始需求与行程条件。'
+  if (planningStatus.value === 'waiting_for_organizer' && memberDecisionsConfirmed.value) return '可以查看下方与你有关的取舍。发起人处理完本轮协商后会继续规划。'
   if (planningStatus.value === 'waiting_for_organizer') return isOrganizer.value
     ? '规划中发现需要小队取舍的问题，请查看下方事项并组织讨论。'
     : '规划暂时停在需要小队取舍的问题上，请等待发起人组织讨论。'
@@ -290,7 +334,10 @@ watch(decisions, (records) => {
   }
   decisionDrafts.value = drafts
 }, { flush: 'sync' })
-watch([tripId, currentUserId], () => { decisionDrafts.value = {}; decisionUiError.value = ''; stopDecisionSession() }, { flush: 'sync' })
+watch([tripId, currentUserId], () => {
+  decisionDrafts.value = {}; decisionUiError.value = ''; stopDecisionSession()
+  memberDecisions.value = []; memberDecisionError.value = ''; memberDecisionBusy.value = ''
+}, { flush: 'sync' })
 
 function draftText(decision: DecisionRecord) {
   if (pendingConsensus.value?.decisionId === decision.id) return pendingConsensus.value.payload.content
@@ -362,18 +409,20 @@ async function fetchRoom(showLoading: boolean, epoch: number) {
     const owner = loaded.organizer_id === requestedUser
     const collecting = ['collecting', 'ready_to_plan'].includes(loaded.status)
     const hasBackend = requestedTrip !== 'demo-trip'
-    const [versionsResult, membersResult, runResult, feedbackResult] = await Promise.allSettled([
+    const [versionsResult, membersResult, runResult, feedbackResult, memberDecisionsResult] = await Promise.allSettled([
       requestedTrip === 'demo-trip'
         ? Promise.resolve({ versions: [], manual_revision: 0, confirmation: null, confirmation_applies_to_original: false })
         : planApi.listVersions(requestedTrip),
-      owner && collecting ? memberApi.joinRequests(requestedTrip) : Promise.resolve([]),
-      hasBackend && !['collecting', 'dissolved', 'confirmed'].includes(loaded.status)
+      hasBackend && owner ? memberApi.joinRequests(requestedTrip, true) : Promise.resolve([]),
+      hasBackend && !['dissolved', 'confirmed'].includes(loaded.status)
         ? planApi.getLatestRun(requestedTrip) : Promise.resolve(null),
       hasBackend && owner && loaded.status === 'awaiting_decision' && (publishedVersionCount.value || 0) > 0
         ? feedbackApi.getOverview(requestedTrip) : Promise.resolve(null),
+      hasBackend && !collecting && loaded.status !== 'dissolved' ? decisionApi.mine(requestedTrip) : Promise.resolve([]),
     ])
     if (!isCurrentRoom(epoch, requestedTrip, requestedUser)) return false
     if (runResult.status === 'fulfilled') serverRun.value = runResult.value
+    if (memberDecisionsResult.status === 'fulfilled') memberDecisions.value = memberDecisionsResult.value
     revisionFeedback.value = feedbackResult.status === 'fulfilled' ? feedbackResult.value : null
     if (versionsResult.status === 'fulfilled') {
       publishedVersionCount.value = versionsResult.value.versions.length
@@ -440,7 +489,11 @@ function kickMember(memberId: string, nickname: string) {
 
 async function reviewRequest(memberId: string, approve: boolean) {
   if (!canManage.value) return
-  try { trip.value = await memberApi.reviewJoinRequest(tripId.value, memberId, approve); joinRequests.value = joinRequests.value.filter((item) => item.user_id !== memberId); uni.showToast({ title: approve ? '已同意加入' : '已拒绝申请', icon: 'success' }) }
+  try {
+    trip.value = await memberApi.reviewJoinRequest(tripId.value, memberId, approve)
+    joinRequests.value = joinRequests.value.map(item => item.user_id === memberId ? { ...item, status: approve ? 'approved' : 'rejected' } : item)
+    uni.showToast({ title: approve ? '已同意加入' : '已拒绝申请', icon: 'success' })
+  }
   catch (error) { uni.showToast({ title: error instanceof Error ? error.message : '审批失败', icon: 'none' }) }
 }
 
@@ -462,6 +515,75 @@ function openPreference() {
 
 function confirmAction(title: string, content: string, confirmText: string) {
   return new Promise<boolean>((resolve) => uni.showModal({ title, content, confirmText, success: (result) => resolve(result.confirm), fail: () => resolve(false) }))
+}
+
+async function leaveTrip() {
+  if (!pageVisible || !canLeave.value || leaving.value) return
+  const epoch = visibilityEpoch, requestedTrip = tripId.value, requestedUser = currentUserId.value
+  leaving.value = true
+  try {
+    const content = hasPublishedPlan.value
+      ? '退出后将失去这场旅行的访问权限。已发布的行程会保留。'
+      : '退出后将移除你本次的需求。若要重新加入，需要发起人审批。'
+    if (!await confirmAction('退出这场旅行？', content, '确认退出')) return
+    if (!isCurrentRoom(epoch, requestedTrip, requestedUser) || !canLeave.value) return
+    await memberApi.leave(requestedTrip)
+    if (!isCurrentRoom(epoch, requestedTrip, requestedUser)) return
+    if (uni.getStorageSync('currentTripId') === requestedTrip) uni.removeStorageSync('currentTripId')
+    stopRefreshing()
+    uni.showToast({ title: '已退出旅行', icon: 'success' })
+    uni.switchTab({ url: '/pages/travel/travel' })
+  } catch (caught) {
+    if (isCurrentRoom(epoch, requestedTrip, requestedUser)) {
+      memberError.value = caught instanceof Error ? caught.message : '暂时无法退出旅行，请刷新后重试。'
+    }
+  } finally {
+    if (tripId.value === requestedTrip && currentUserId.value === requestedUser) leaving.value = false
+  }
+}
+
+function memberEffectText(effect: MemberPlaceEffect) {
+  const subject = `你提交的${effect.requirement === 'must_visit' ? '必去' : '避开'}地点「${effect.term}」`
+  switch (effect.outcome) {
+    case 'waived': return `${subject}，本轮将放宽这项要求。`
+    case 'place_selected': return `${subject}，选择${effect.place ? `「${effect.place}」` : '对应目录地点'}${effect.city ? `（${effect.city}）` : ''}。`
+    case 'city_assigned': return `${subject}，安排在${effect.city}，具体地点待核实。`
+    case 'kept': return `${subject}，仍保留这项要求。`
+    default: return `${subject}，正在协商。`
+  }
+}
+
+async function acknowledgeMemberDecision(decision: MemberDecisionView) {
+  if (!pageVisible || memberDecisionBusy.value) return
+  const epoch = visibilityEpoch, requestedTrip = tripId.value, requestedUser = currentUserId.value
+  memberDecisionBusy.value = decision.id
+  memberDecisionError.value = ''
+  try {
+    const acknowledged = await decisionApi.acknowledge(requestedTrip, decision.id, { expected_revision: decision.revision, acknowledged: true })
+    if (isCurrentRoom(epoch, requestedTrip, requestedUser)) {
+      await loadTrip(false)
+      if (isCurrentRoom(epoch, requestedTrip, requestedUser)) {
+        memberDecisions.value = memberDecisions.value.map((item) => item.id === acknowledged.id && item.revision === acknowledged.revision ? acknowledged : item)
+      }
+    }
+  } catch (caught) {
+    if (isCurrentRoom(epoch, requestedTrip, requestedUser)) {
+      memberDecisionError.value = caught instanceof Error ? caught.message : '暂时无法记录，请刷新后重试。'
+      await loadTrip(false)
+    }
+  } finally {
+    if (tripId.value === requestedTrip && currentUserId.value === requestedUser) memberDecisionBusy.value = ''
+  }
+}
+
+async function confirmV1Submission(confirmText: string): Promise<{ force: boolean; submissions?: RunRequest['expected_member_submissions'] } | null> {
+  const members = trip.value?.members || []
+  const pending = members.filter((member) => !member.submitted)
+  if (!pending.length) return { force: false }
+  const submissions = Object.fromEntries(members.map((member) => [member.id, member.submitted]))
+  const names = pending.map((member) => member.nickname).join('、')
+  if (!await confirmAction(`还有 ${pending.length} 名成员未提交`, `未提交：${names}。确认跳过这些成员的需求并开始生成吗？`, confirmText)) return null
+  return { force: true, submissions }
 }
 
 async function submitConsensus(shownDecision: DecisionRecord) {
@@ -552,22 +674,26 @@ async function continueGeneration() {
     if (!await loadTrip(false) || !isCurrentRoom(epoch, requestedTrip, requestedUser) || !canContinueGeneration.value) return
     const baseVersion = publishedVersionCount.value!
     if (failedRun.value && !await confirmAction('重新发起生成？', runFailureMessage.value || '上一任务已经结束，是否按已确认安排重新生成？', '重新生成')) return
-    const pending = baseVersion === 0
-      ? trip.value?.members.filter((member) => !member.submitted) || []
-      : (await feedbackApi.getOverview(requestedTrip, baseVersion)).pending_member_ids
     let force = false
-    if (pending.length) {
-      if (!await confirmAction(`还有 ${pending.length} 名成员未${baseVersion ? '反馈' : '完成'}`, baseVersion
-        ? '确认跳过这些成员本版的反馈，按已确认的小队结论生成下一版吗？'
-        : '确认跳过未提交成员，按已确认安排开始生成吗？未提交成员的需求不会进入本次规划。', '继续生成')) return
-      force = true
+    let submissions: RunRequest['expected_member_submissions']
+    if (baseVersion === 0) {
+      const confirmation = await confirmV1Submission('继续生成')
+      if (!confirmation) return
+      force = confirmation.force
+      submissions = confirmation.submissions
+    } else {
+      const pending = (await feedbackApi.getOverview(requestedTrip, baseVersion)).pending_member_ids
+      if (pending.length) {
+        if (!await confirmAction(`还有 ${pending.length} 名成员未反馈`, '确认跳过这些成员本版的反馈，按已确认的小队结论生成下一版吗？', '继续生成')) return
+        force = true
+      }
     }
     if (!isCurrentRoom(epoch, requestedTrip, requestedUser)) return
     if (!await loadTrip(false) || !isCurrentRoom(epoch, requestedTrip, requestedUser) || !canContinueGeneration.value) return
     if (publishedVersionCount.value !== baseVersion) { decisionUiError.value = '行程版本已更新，请核对新版本对应的讨论。'; return }
     // The planning controller also rechecks published versions and confirmations.
-    const accepted = baseVersion === 0 ? await continueAfterDecisions(force) : await startRevision(baseVersion, force)
-    if (accepted && isCurrentRoom(epoch, requestedTrip, requestedUser)) await loadTrip(false)
+    const accepted = baseVersion === 0 ? await continueAfterDecisions(force, submissions) : await startRevision(baseVersion, force)
+    if ((accepted || (baseVersion === 0 && planningError.value)) && isCurrentRoom(epoch, requestedTrip, requestedUser)) await loadTrip(false)
   } catch (caught) {
     if (isCurrentRoom(epoch, requestedTrip, requestedUser)) decisionUiError.value = caught instanceof Error ? caught.message : '暂时无法继续生成，请重新读取。'
   } finally {
@@ -584,19 +710,20 @@ async function generate() {
   try {
     if (!await loadTrip(false) || !isCurrentRoom(epoch, requestedTrip, requestedUser)) return
     if (!canRecoverSubmission.value && !canOfferStart.value) return
-    let force = pendingRequest.value?.force ?? false
-    if (!pendingRequest.value) {
+    const command = pendingRequest.value
+    let force = command?.force ?? false
+    let submissions = command?.expected_member_submissions
+    if (!command) {
       if (failedRun.value && !await confirmAction('重新发起生成？', runFailureMessage.value || '上一任务已经结束。确认后将发起新的生成任务。', '重新生成')) return
-      const pending = trip.value?.members.filter((member) => !member.submitted) || []
-      if (pending.length) {
-        if (!await confirmAction(`还有 ${pending.length} 名成员未完成`, '确认不等他们，直接开始生成吗？未提交成员的需求不会进入本次规划。', '直接生成')) return
-        force = true
-      }
+      const confirmation = await confirmV1Submission('直接生成')
+      if (!confirmation) return
+      force = confirmation.force
+      submissions = confirmation.submissions
     }
     if (!isCurrentRoom(epoch, requestedTrip, requestedUser)) return
     if (!canRecoverSubmission.value && !canOfferStart.value) return
-    const accepted = await start(force)
-    if (accepted && isCurrentRoom(epoch, requestedTrip, requestedUser)) await loadTrip(false)
+    const accepted = await start(force, submissions)
+    if ((accepted || planningError.value) && isCurrentRoom(epoch, requestedTrip, requestedUser)) await loadTrip(false)
   } finally { if (isCurrentRoom(epoch, requestedTrip, requestedUser)) preparingGeneration.value = false }
 }
 

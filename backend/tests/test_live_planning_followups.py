@@ -12,11 +12,13 @@ from app.schemas import Plan, PlanDay, TimelineNode
 from app.services.amap_catalog import AmapCatalogClient
 from app.services.planning_data_service import PlanningDataService
 from app.services.b_planning_provider import BPlanningProvider
+from app.services.business_service import business_service
 from app.services.catalog_service import CatalogService
 from app.services.opening_service import opening_for_date
 from app.services.itinerary_logistics import add_logistics
 from app.validators import validate_plan
 from test_b_provider import context as planning_context
+from test_business_api import client, room
 from test_itinerary_logistics import context, node, plan_with_days, poi
 
 
@@ -26,6 +28,44 @@ TEMPLE_HOURS = ('01-01至02-16 周一至周日 08:30-18:00 最晚进入17:30；'
 GARDEN_HOURS = ('04/03-06/30 09:00–17:00开放 最晚进入16:40；'
                 '07/01-08/31 09:00–17:30开放 最晚进入17:10；'
                 '09/01-12/31 09:00–17:00开放 最晚进入16:40')
+
+
+def test_members_get_sanitized_meals_in_current_and_historical_plans():
+    trip, people = room(members=2, submitted=False)
+    owner, member = [headers for headers, _ in people]
+    base = f"/api/trips/{trip['id']}"
+    private = "合成饮食备注首行\n合成饮食备注次行"
+    own = client.put(base + "/preferences/me", headers=owner, json={
+        "budget": 500, "pace": "balanced", "dietary_note": private, "submitted": True,
+    })
+    assert own.status_code == 200
+    meal = TimelineNode(id="n1", type="meal", city="广州", title="参考餐厅",
+                        start_time="12:00", end_time="13:00", estimated_cost=50,
+                        description=f"餐饮候选；饮食要求（花生过敏、{private}）尚未核实，请向餐馆确认后再决定是否用餐。\n参考人均约 50 元")
+    with business_service.store.transaction(trip["id"]) as (stored_trip, state):
+        stored_trip.status = "reviewing"
+        state.plans = [
+            Plan(id=f"legacy-{version}", trip_id=trip["id"], version=version, name="路线",
+                 score=80, estimated_cost_per_member=50, pace="balanced", summary="参考行程",
+                 days=[PlanDay(day=1, city="广州", theme="广州", nodes=[
+                     meal if version == 1 else meal.model_copy(update={
+                         "type": "rest", "description": "编辑保留说明。\n" + meal.description,
+                     }),
+                 ])])
+            for version in (1, 2)
+        ]
+    for suffix in ("/plans", "/plans/versions/1", "/plans/versions/2"):
+        response = client.get(base + suffix, headers=member)
+        assert response.status_code == 200
+        description = response.json()["plan"]["days"][0]["nodes"][0]["description"]
+        assert "合成饮食备注" not in description and "花生过敏" not in description
+        assert "尚未核实" in description and "参考人均约 50 元" in description
+        if response.json()["version"] == 2:
+            assert "编辑保留说明。" in description
+    mine = client.get(base + "/preferences/me", headers=owner)
+    assert mine.json()["dietary_note"] == private
+    with business_service.store.transaction(trip["id"]) as (_, state):
+        assert private in state.plans[-1].days[0].nodes[0].description
 
 
 @pytest.mark.parametrize('text,target,windows,last', [
@@ -80,7 +120,8 @@ def test_malformed_today_field_falls_back_to_explicit_season():
 
 def short_routes(_, request):
     options = [SimpleNamespace(duration_minutes=3, walking_minutes=3, cost_cny=0, taxi_cost_per_vehicle_cny=None),
-               SimpleNamespace(duration_minutes=10, walking_minutes=2, cost_cny=2, taxi_cost_per_vehicle_cny=None),
+               SimpleNamespace(duration_minutes=10, walking_minutes=2, max_continuous_walking_minutes=2,
+                               cost_cny=2, taxi_cost_per_vehicle_cny=None),
                SimpleNamespace(duration_minutes=1, walking_minutes=None, cost_cny=None, taxi_cost_per_vehicle_cny=7)]
     return SimpleNamespace(legs=[SimpleNamespace(index=i, status='available', route=o) for i, o in enumerate(options)],
                            issues=[], external_requests=3)

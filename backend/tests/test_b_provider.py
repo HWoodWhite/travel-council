@@ -163,6 +163,26 @@ def test_model_cannot_turn_address_hotspot_into_a_sightseeing_stop():
         provider._finalize(context(), raw, allowed, [])
 
 
+@pytest.mark.parametrize("suffix", ["东门收票处", "验票点", "检票口", "自助取票机"])
+def test_map_ticketing_facility_cannot_become_a_sightseeing_stop(suffix):
+    from app.services.itinerary_candidates import visit_candidate
+    from app.services.planning_data_service import is_required_visit_candidate
+
+    actual = poi("amap:real-attraction", "佛山市祖庙博物馆", category="museum")
+    facility = poi("amap:ticket-facility", "佛山市祖庙博物馆" + suffix, category="museum")
+    facility.provider, facility.provider_typecode = "amap", "140100"
+    assert visit_candidate(actual, [])
+    assert not visit_candidate(facility, [])
+    assert not is_required_visit_candidate(facility)
+
+    provider = _provider(None, bind_run=False, planner=None)
+    raw = provider.generate(context()).model_dump(mode="json")
+    raw["days"][0]["nodes"][0].update(poi_id=facility.id, type="poi")
+    allowed = {p.id: provider._poi_entry(p) for p in [*POIS, facility]}
+    with pytest.raises(PlannerError, match="游客配套设施"):
+        provider._finalize(context(), raw, allowed, [])
+
+
 def test_meal_price_and_name_do_not_prove_vegetarian_suitability():
     provider = _provider(None, bind_run=False, planner=None)
     raw = provider.generate(context()).model_dump(mode="json")
@@ -173,12 +193,15 @@ def test_meal_price_and_name_do_not_prove_vegetarian_suitability():
     allowed["amap:meal"] = {"id": "amap:meal", "name": "普通粤菜馆", "city": "广州", "category": "meal",
                            "address": "中山七路1号", "reference_cost_cny": 80,
                            "reference_cost_source": {"note": "高德参考人均", "url": "https://example.com"}}
-    plan = provider._finalize(context(preferences=[preference(dietary_restrictions=["素食", "不吃辣"])]),
+    plan = provider._finalize(context(preferences=[preference(dietary_restrictions=["素食", "不吃辣"],
+                                                               dietary_note="这句个性化的饮食备注只给自己看")]),
                               raw, allowed, [])
     meal = plan.days[0].nodes[0]
     assert meal.title == "普通粤菜馆" and meal.estimated_cost == 80 and meal.cost_status == "estimated"
     assert "有素食菜品" not in meal.description and "完全满足" not in meal.description
-    assert "素食、不吃辣" in meal.description and "尚未核实" in meal.description
+    assert "素食" not in meal.description and "不吃辣" not in meal.description
+    assert "这句个性化的饮食备注只给自己看" not in meal.description
+    assert "小队饮食要求尚未核实" in meal.description and "交叉接触" in meal.description
     assert "中山七路1号" in meal.description and "高德参考人均" in meal.description
     assert "提供素食" not in plan.summary and "饮食要求尚未核实" in plan.summary
 
@@ -343,9 +366,20 @@ def test_constraints_carry_availability_dietary_and_interests():
                       dietary_restrictions=["素食"], interests=["博物馆"], dietary_note="不吃辣")
     result = _provider(None, bind_run=False, planner=None)._constraints(context(preferences=[pref]))
     assert result["member_availability"][0]["available_from"] == "2026-11-17 10:00"
-    assert result["dietary_restrictions"] == ["素食"]
+    assert set(result["dietary_restrictions"]) == {"素食", "不吃辣"}
     assert result["interests"] == ["博物馆"]
-    assert "不吃辣" in result["text_constraints"]
+    assert "不吃辣" not in result["text_constraints"]
+    assert result["requires_dietary_confirmation"]
+
+
+def test_unstructured_dietary_answer_only_sends_verification_flag_to_planner():
+    private = "只用于本人的合成饮食备注"
+    provider = _provider(None, bind_run=False, planner=None)
+    ctx = context(preferences=[preference(dietary_note=private, dietary_restrictions=[private])])
+    spec = provider._spec(ctx, bundle(POIS), POIS)
+    assert spec["constraints"]["requires_dietary_confirmation"]
+    assert spec["constraints"]["dietary_restrictions"] == []
+    assert private not in str(spec)
 
 
 def test_repair_uses_feedback_and_decisions():
@@ -415,7 +449,7 @@ def test_total_cost_equals_sum_of_node_costs():
     assert result.estimated_cost_per_member != 9999.0
 
 
-def test_estimated_and_verified_costs_are_distinguished():
+def test_unsourced_meal_price_leaves_budget_undetermined():
     class MealPlanner:
         name = "meal"
 
@@ -430,7 +464,10 @@ def test_estimated_and_verified_costs_are_distinguished():
 
     result = _provider(None, bind_run=False, planner=MealPlanner()).generate(context())
     text = " ".join(result.warnings)
-    assert "AI 估算" in text and "午餐" in text
+    meal = next(node for node in result.days[0].nodes if node.id == "n0-meal")
+    assert meal.title == "餐厅待选" and meal.cost_status == "unknown"
+    assert meal.estimated_cost == 0 and result.budget_status == "undetermined"
+    assert "AI 估算" not in text and "餐厅待选" in text
     node_sum = round(sum(n.estimated_cost for d in result.days for n in d.nodes), 2)
     assert result.estimated_cost_per_member == node_sum
 
@@ -535,6 +572,172 @@ def test_deepseek_can_correct_an_unprovided_location_once_without_expanding_cand
     plan = _provider(None, bind_run=False, planner=DeepSeekPlanner(client)).generate(context())
     assert client.attempts == 2
     assert all(n.poi_id in {p.id for p in POIS} for d in plan.days for n in d.nodes if n.poi_id)
+
+
+@pytest.mark.parametrize("replace_required", [False, True])
+def test_deepseek_fallback_drops_only_optional_unknown_visits(replace_required):
+    import json
+
+    class Client:
+        attempts = 0
+
+        def chat_json(self, system_prompt, user_prompt):
+            self.attempts += 1
+            payload = json.loads(user_prompt)
+            spec = payload.get("spec", payload)
+            original = DeterministicPlanner().plan(spec)
+            original["summary"] = "未经核实的虚构乐园"
+            nodes = original["days"][0]["nodes"]
+            required = next(i for i, node in enumerate(nodes) if node["poi_id"] == "gz-gd-museum")
+            fake = {**nodes[required], "id": "optional-fake", "poi_id": "outside-approved-catalog", "title": "虚构乐园"}
+            if replace_required:
+                nodes[required] = fake
+            else:
+                nodes.append(fake)
+            return original
+
+    client = Client()
+    provider = _provider(None, bind_run=False, planner=DeepSeekPlanner(client))
+    ctx = context(preferences=[preference(must_visit=["gz-gd-museum"])])
+    if replace_required:
+        with pytest.raises(PlannerError, match="必去要求.*城市加完整景点名称"):
+            provider.generate(ctx)
+    else:
+        plan = provider.generate(ctx)
+        assert any(node.poi_id == "gz-gd-museum" for day in plan.days for node in day.nodes)
+        assert "虚构乐园" not in plan.model_dump_json()
+        assert any("候选地点校对" in warning for warning in plan.warnings)
+    assert client.attempts == 2
+
+
+@pytest.mark.parametrize("scenario", ["free_time", "keep_rest", "lost_city", "different_city", "original_empty"])
+def test_deepseek_fallback_preserves_trip_coverage_on_sparse_day(scenario):
+    import json
+
+    def stop(ident, city, title, *, poi_id=None, kind="poi"):
+        return {"id": ident, "poi_id": poi_id, "type": kind, "city": city, "title": title,
+                "start_time": "09:00", "end_time": "10:00", "estimated_cost": 30,
+                "description": "虚构景点详情"}
+
+    class Client:
+        attempts = 0
+
+        def chat_json(self, system_prompt, user_prompt):
+            self.attempts += 1
+            payload = json.loads(user_prompt)
+            raw = DeterministicPlanner().plan(payload.get("spec", payload))
+            raw["summary"] = "建议游览虚构景点"
+            first = [stop("must", "广州", POIS[0].name, poi_id=POIS[0].id)]
+            second = [stop("optional", "佛山" if scenario == "different_city" else "广州", "虚构景点")]
+            third = [stop("scope", "佛山", FS_POIS[0].name, poi_id=FS_POIS[0].id)]
+            if scenario == "keep_rest":
+                second.append(stop("original-rest", "广州", "自由活动预留", kind="rest"))
+            if scenario == "lost_city":
+                third = [stop("optional-foshan", "佛山", "另一个虚构景点")]
+            if scenario == "original_empty":
+                first += second
+                second = []
+            raw["days"] = [{"day": index, "city": city, "theme": "虚构景点", "nodes": nodes}
+                           for index, (city, nodes) in enumerate(
+                               [("广州", first), ("广州", second), ("佛山", third)], 1)]
+            return raw
+
+    client = Client()
+    locations = POIS + FS_POIS
+    provider = _provider(bundle(locations), bind_run=False, planner=DeepSeekPlanner(client), pois=locations)
+    itinerary = trip([CityStop(city="广州", theme="文化"), CityStop(city="佛山", theme="文化")])
+    itinerary = itinerary.model_copy(update={"days": 3, "end_date": "2026-11-19"})
+    ctx = context(trip=itinerary, preferences=[preference(must_visit=[POIS[0].id])])
+    if scenario in {"free_time", "keep_rest"}:
+        result = provider.generate(ctx)
+        assert {node.poi_id for day in result.days for node in day.nodes if node.poi_id} == {POIS[0].id, FS_POIS[0].id}
+        [kept] = result.days[1].nodes
+        assert kept.city == "广州" and kept.type == "rest"
+        assert kept.start_time == "09:00" and kept.end_time == "10:00"
+        assert kept.title == ("自由活动" if scenario == "free_time" else "自由活动预留")
+        assert "虚构景点" not in result.model_dump_json()
+        assert any("第2天未排入可核对的游览地点" in warning for warning in result.warnings)
+    else:
+        with pytest.raises(PlannerError, match="地点校对未通过"):
+            provider.generate(ctx)
+    assert client.attempts == 2
+
+
+def test_missing_destination_reports_city_and_actual_map_limit(monkeypatch):
+    from app.schemas.planning_data import DataIssue
+
+    class UnavailableRegionalSupply:
+        def prepare(self, request):
+            result = bundle([])
+            if request.revision == 4 and request.allow_online:
+                result.issues.append(DataIssue(code="project_budget", message="项目高德额度已用完",
+                                               place_key="city-visits"))
+            return result
+
+    class NeverCallModel:
+        name = "no-model"
+
+        def plan(self, spec):
+            raise AssertionError("No eligible candidate should stop before model calls")
+
+    monkeypatch.setenv("B_PLANNER_ALLOW_ONLINE", "1")
+    monkeypatch.setenv("AMAP_WEB_SERVICE_KEY", "not-a-live-key")
+    provider = BPlanningProvider(planner=NeverCallModel(), catalog=FakeCatalog([]),
+                                 data_service=UnavailableRegionalSupply(), bind_run=False)
+    ctx = context(trip=trip([CityStop(city="延吉", theme="文化")]))
+    with pytest.raises(PlannerError, match="延吉.*项目高德额度已用完.*景点全名"):
+        provider.generate(ctx)
+
+
+def test_catalog_city_alias_keeps_trip_label_in_generated_editor_fields():
+    local = poi("bian-forest", "森林公园", category="park", city="西双版纳")
+    selected_label = "西双版纳傣族自治州"
+    ctx = context(trip=trip([CityStop(city=selected_label, theme="自然")]))
+    result = _provider(bundle([local]), bind_run=False, planner=None, pois=[local]).generate(ctx)
+    assert {day.city for day in result.days} == {selected_label}
+    assert {node.city for day in result.days for node in day.nodes} == {selected_label}
+
+
+def test_open_meal_slot_reuses_only_close_same_city_candidate_and_sourced_cost():
+    from datetime import timezone
+
+    from app.schemas.catalog import Poi
+
+    def located(item, longitude):
+        return Poi(**vars(item), longitude=longitude, latitude=23.11, coordinate_system="GCJ-02",
+                   sources=[{"url": "https://example.com/catalog", "checked_on": "2026-11-18", "note": "测试目录"}])
+
+    west, east = (located(POIS[0], 113.30), located(POIS[1], 113.31))
+    near = located(poi("meal:near", "本地餐馆", category="meal"), 113.305)
+    distant = located(poi("meal:distant", "偏远餐馆", category="meal"), 113.40)
+    other = located(poi("meal:other-city", "另一城市餐馆", category="meal", city="佛山"), 113.305)
+    avoided = located(poi("meal:avoid", "需避开的餐馆", category="meal"), 113.305)
+    for restaurant, price in [(near, 24), (distant, 5), (other, 2), (avoided, 1)]:
+        restaurant.reference_cost_cny = price
+        restaurant.reference_cost_source = restaurant.sources[0]
+        restaurant.reference_cost_observed_at = datetime.now(timezone.utc)
+
+    class MealPlanner:
+        name = "meal"
+
+        def plan(self, spec):
+            raw = DeterministicPlanner().plan(spec)
+            left, right = raw["days"][0]["nodes"][:2]
+            left.update(start_time="09:00", end_time="10:00")
+            right.update(start_time="14:00", end_time="15:00")
+            raw["days"][0]["nodes"] = [left, {
+                "id": "meal-slot", "poi_id": None, "type": "meal", "city": "广州",
+                "title": "编造餐馆名称", "description": "编造菜品", "estimated_cost": 1,
+                "start_time": "12:00", "end_time": "13:00",
+            }, right]
+            return raw
+
+    known = [west, east, near, distant, other, avoided]
+    provider = _provider(bundle(known), bind_run=False, planner=MealPlanner(), pois=known)
+    plan = provider.generate(context(preferences=[preference(avoid=["避开的餐馆"])]))
+    meal = next(node for node in plan.days[0].nodes if node.id == "meal-slot")
+    assert (meal.poi_id, meal.title, meal.estimated_cost, meal.cost_status) == (near.id, near.name, 24, "estimated")
+    assert "来源：" in meal.description and "编造" not in meal.description
 
 
 def test_ambiguous_questions_expose_structured_effects_for_the_original_query():

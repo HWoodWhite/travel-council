@@ -1,8 +1,8 @@
-import type { JoinTripPayload, Trip, TripCreatePayload } from '../../types/contracts'
+import type { JoinTripPayload, Trip, TripCreatePayload, TripListItem } from '../../types/contracts'
 import { request } from '../request'
 
 export const tripApi = {
-  list: () => request<Trip[]>('/api/trips'),
+  list: () => request<TripListItem[]>('/api/trips'),
   get: (tripId: string) => request<Trip>(`/api/trips/${tripId}`),
   create: (data: TripCreatePayload) => request<Trip>('/api/trips', { method: 'POST', data }),
   join: (data: JoinTripPayload) => request<{ status: 'joined' | 'pending'; trip: Trip | null }>('/api/trips/join', { method: 'POST', data }),

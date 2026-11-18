@@ -241,16 +241,18 @@ class SQLiteRepository:
             )
         return trip
 
-    def add_membership(self, trip_id: str, user_id: str, role: str):
-        with self.write_transaction():
-            self.connection.execute(
-                """
-                INSERT INTO trip_memberships (trip_id, user_id, role, joined_at, archived_at)
-                VALUES (?, ?, ?, ?, NULL)
-                ON CONFLICT(trip_id, user_id) DO UPDATE SET role = excluded.role, archived_at = NULL
-                """,
-                (trip_id, user_id, role, _now().isoformat()),
-            )
+    def add_membership(self, trip_id: str, user_id: str, role: str, *, connection=None):
+        if connection is None:
+            with self.write_transaction() as connection:
+                return self.add_membership(trip_id, user_id, role, connection=connection)
+        connection.execute(
+            """
+            INSERT INTO trip_memberships (trip_id, user_id, role, joined_at, archived_at)
+            VALUES (?, ?, ?, ?, NULL)
+            ON CONFLICT(trip_id, user_id) DO UPDATE SET role = excluded.role, archived_at = NULL
+            """,
+            (trip_id, user_id, role, _now().isoformat()),
+        )
 
     def has_membership(self, trip_id: str, user_id: str) -> bool:
         row = self.connection.execute(
@@ -259,28 +261,33 @@ class SQLiteRepository:
         ).fetchone()
         return row is not None
 
-    def remove_membership(self, trip_id: str, user_id: str):
-        with self.write_transaction():
-            self.connection.execute("DELETE FROM trip_preferences WHERE trip_id = ? AND user_id = ?", (trip_id, user_id))
-            self.connection.execute("DELETE FROM trip_memberships WHERE trip_id = ? AND user_id = ?", (trip_id, user_id))
+    def remove_membership(self, trip_id: str, user_id: str, *, connection=None):
+        if connection is None:
+            with self.write_transaction() as connection:
+                return self.remove_membership(trip_id, user_id, connection=connection)
+        connection.execute("DELETE FROM trip_preferences WHERE trip_id = ? AND user_id = ?", (trip_id, user_id))
+        connection.execute("DELETE FROM trip_memberships WHERE trip_id = ? AND user_id = ?", (trip_id, user_id))
 
-    def save_join_request(self, trip_id: str, user_id: str, nickname: str, status: str):
-        with self.write_transaction():
-            self.connection.execute(
-                """INSERT INTO trip_join_requests (trip_id, user_id, nickname, status, requested_at)
-                VALUES (?, ?, ?, ?, ?) ON CONFLICT(trip_id, user_id) DO UPDATE SET
-                nickname=excluded.nickname, status=excluded.status, requested_at=excluded.requested_at""",
-                (trip_id, user_id, nickname, status, _now().isoformat()),
-            )
+    def save_join_request(self, trip_id: str, user_id: str, nickname: str, status: str, *, connection=None):
+        if connection is None:
+            with self.write_transaction() as connection:
+                return self.save_join_request(trip_id, user_id, nickname, status, connection=connection)
+        connection.execute(
+            """INSERT INTO trip_join_requests (trip_id, user_id, nickname, status, requested_at)
+            VALUES (?, ?, ?, ?, ?) ON CONFLICT(trip_id, user_id) DO UPDATE SET
+            nickname=excluded.nickname, status=excluded.status, requested_at=excluded.requested_at""",
+            (trip_id, user_id, nickname, status, _now().isoformat()),
+        )
 
     def get_join_request(self, trip_id: str, user_id: str):
         return self.connection.execute(
             "SELECT * FROM trip_join_requests WHERE trip_id = ? AND user_id = ?", (trip_id, user_id)
         ).fetchone()
 
-    def list_pending_join_requests(self, trip_id: str):
+    def list_join_requests(self, trip_id: str):
         return self.connection.execute(
-            "SELECT * FROM trip_join_requests WHERE trip_id = ? AND status = 'pending' ORDER BY requested_at", (trip_id,)
+            "SELECT * FROM trip_join_requests WHERE trip_id=? AND status IN ('pending', 'approved', 'rejected', 'expired') "
+            "ORDER BY requested_at", (trip_id,)
         ).fetchall()
 
     def archive_membership(self, trip_id: str, user_id: str):

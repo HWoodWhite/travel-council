@@ -83,6 +83,45 @@ def test_available_online_duration_and_walking_do_not_claim_missing_transport(sa
     assert "walking_limit_exceeded" in codes(sample)
 
 
+def test_separate_walking_legs_are_not_added_together(sample):
+    _, plan, prefs, facts = sample
+    prefs[0].walking_limit_minutes = 20
+    plan.days[0].nodes.append(plan.days[0].nodes[1].model_copy(update={
+        "id": "c", "title": "第三站", "poi_id": "third", "start_time": "14:00", "end_time": "15:00",
+        "estimated_cost": 0,
+    }))
+    facts.legs = {edge: LegFacts(duration_minutes=15, walking_minutes=15, max_continuous_walking_minutes=15)
+                  for edge in ("a->b", "b->c")}
+    assert "walking_limit_exceeded" not in codes(sample)
+
+
+def test_walking_after_rest_cannot_bypass_the_limit(sample):
+    trip, plan, prefs, facts = sample
+    prefs[0].walking_limit_minutes = 20
+    facts.legs.clear()
+    plan.days[0].nodes.insert(1, TimelineNode(
+        id="rest", type="rest", city="广州", title="休息", start_time="11:00", end_time="11:15", description="休息"))
+    plan.days[0].transfers = [PlanTransfer(
+        from_node_id="a", to_node_id="b", from_title="博物馆", to_title="公园",
+        departure_time="11:15", selected_mode="walking", options=[TransferOption(mode="walking", duration_minutes=35)],
+    )]
+    issues = validate_plan(plan, trip, prefs, facts)
+    assert any(i.code == "walking_limit_exceeded" and i.node_id == "b" for i in issues)
+
+
+@pytest.mark.parametrize("longest,expected", [(15, set()), (21, {"walking_limit_exceeded"}), (None, {"walking_unverified"})])
+def test_public_transit_uses_continuous_walking_not_the_total(sample, longest, expected):
+    _, plan, prefs, facts = sample
+    prefs[0].walking_limit_minutes = 20
+    facts.legs.clear()
+    plan.days[0].transfers = [PlanTransfer(
+        from_node_id="a", to_node_id="b", from_title="博物馆", to_title="公园",
+        departure_time="11:00", selected_mode="transit", options=[TransferOption(
+            mode="transit", duration_minutes=50, walking_minutes=30, max_continuous_walking_minutes=longest)],
+    )]
+    assert codes(sample) == expected
+
+
 @pytest.mark.parametrize("warning", ["待核实｜费用待核实：2 个节点无价格依据",
                                      "门票价格未知", "缺少可靠的交通费用", "cost_unverified"])
 def test_unverified_costs_never_become_a_verified_budget(sample, warning):
@@ -138,7 +177,7 @@ def test_budget_must_visit_avoid_and_availability(sample):
 
 def test_verified_opening_hours_transfer_and_walking(sample):
     sample[3].places["museum"].opening_hours["2099-01-01"] = []
-    sample[3].legs["a->b"] = LegFacts(duration_minutes=90, walking_minutes=40)
+    sample[3].legs["a->b"] = LegFacts(duration_minutes=90, walking_minutes=40, max_continuous_walking_minutes=40)
     assert {"outside_opening_hours", "insufficient_transfer_time", "walking_limit_exceeded"} <= codes(sample)
 
 

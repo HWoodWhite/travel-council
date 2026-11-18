@@ -132,12 +132,31 @@ test('cancelled is terminal and never causes an automatic new task', async () =>
 
 test('a lost submit response replays the SAME command after reconstruction, even if force changes', async () => {
   const first = harness({ start: () => { throw new sut.ApiError('timeout', { code: 'network_error' }) } })
-  await first.session.start(true)
+  const confirmed = { u1: true, u2: false }
+  await first.session.start(true, confirmed)
   assert.ok(first.session.state.pendingRequest)
+  assert.deepEqual(first.session.state.pendingRequest.expected_member_submissions, confirmed)
   const second = harness({ records: first.records, prefix: 'b', start: () => run('completed') })
-  await second.session.start(false)
+  await second.session.start(false, { u1: true, u2: true, u3: false })
   assert.deepEqual(second.starts[0], first.starts[0])
   assert.equal(second.session.state.run.status, 'completed')
+})
+
+test('a changed member snapshot requires a new confirmation and command', async () => {
+  let count = 0
+  const h = harness({ start: () => {
+    if (++count === 1) throw new sut.ApiError('小队成员或需求提交状态已变化', { statusCode: 409, code: 'preferences_changed' })
+    return run()
+  } })
+  await h.session.resume()
+  await h.session.start(true, { u1: true, u2: false })
+  assert.equal(h.session.state.pendingRequest, null)
+  assert.match(h.session.state.error, /状态已变化/)
+  const confirmed = { u1: true, u2: false, u3: false }
+  await h.session.start(true, confirmed)
+  assert.deepEqual(h.starts[1].expected_member_submissions, confirmed)
+  assert.notEqual(h.starts[1].request_id, h.starts[0].request_id)
+  h.session.dispose()
 })
 
 test('resume also recovers a previously accepted command that is already waiting for a decision', async () => {
@@ -305,11 +324,13 @@ test('continuation explicitly verifies all decisions and zero versions before cr
   let count = 0
   const h = harness({ start: () => run(++count === 1 ? 'waiting_for_organizer' : 'pending', `run-${count}`) })
   await h.session.resume(); await h.session.start()
-  await h.session.continueAfterDecisions(true)
+  const confirmed = { u1: true, u2: false }
+  await h.session.continueAfterDecisions(true, confirmed)
   assert.deepEqual(h.starts.map(({ request_id, expected_version, force }) => ({ request_id, expected_version, force })), [
     { request_id: 'request-a-1', expected_version: 0, force: false },
     { request_id: 'request-a-2', expected_version: 0, force: true },
   ])
+  assert.deepEqual(h.starts[1].expected_member_submissions, confirmed)
   assert.equal(h.session.state.run.id, 'run-2')
   h.session.dispose()
 })

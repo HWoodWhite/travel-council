@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 
 from ..repositories.catalog_repository import CatalogRepository
 from ..repositories.planning_data_repository import PlanningDataRepository
-from ..schemas.catalog import CatalogImport
+from ..schemas.catalog import CatalogImport, normalize_city
 from .amap_catalog import AmapCatalogClient, MapDataError
 
 CITY_QUERIES = {
@@ -28,7 +28,8 @@ def matching_identity(local, mapped):
     reviewed_category_overlap = ({local.category, mapped.category} == {"museum", "attraction"}
                                  and bool(local.address and mapped.address)
                                  and bool({normalized(n) for n in local.aliases}.intersection(alternatives) - {""}))
-    if not names_match or local.city != mapped.city or (local.category != mapped.category and not reviewed_category_overlap):
+    if (not names_match or normalize_city(local.city or "") != normalize_city(mapped.city or "")
+            or local.category != mapped.category and not reviewed_category_overlap):
         return False
     for field in ("province", "district"):
         left, right = getattr(local, field), getattr(mapped, field)
@@ -172,7 +173,7 @@ class MapDataService:
             expected = "新疆" if existing.province == "兵团" else existing.province
             if not details.province.startswith(expected):
                 raise MapDataError("地点所属省区不一致，请人工核对匹配关系")
-        if existing.city and details.city != existing.city:
+        if existing.city and normalize_city(details.city or "") != normalize_city(existing.city):
             raise MapDataError("地点所属城市不一致，请人工核对匹配关系")
         if match_basis and not matching_identity(existing, details):
             raise MapDataError("地点详情与候选身份不一致，请重新核对；未补全或建立关联", code="invalid_selection")

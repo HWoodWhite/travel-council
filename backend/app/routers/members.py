@@ -3,6 +3,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from ..dependencies import get_current_user
 from ..schemas import JoinTripPayload, Trip, User
 from ..services import MemberRemovalError, TripFullError, TripNotFoundError, trip_service
+from ..services.business_service import business_service
 
 
 router = APIRouter(prefix="/api/trips", tags=["members"])
@@ -32,10 +33,20 @@ def remove_member(trip_id: str, member_id: str, current_user: User = Depends(get
         raise HTTPException(status_code=409, detail=str(error)) from error
 
 
-@router.get("/{trip_id}/join-requests")
-def list_join_requests(trip_id: str, current_user: User = Depends(get_current_user)):
+@router.delete("/{trip_id}/membership", status_code=204)
+def leave_trip(trip_id: str, current_user: User = Depends(get_current_user)):
     try:
-        return trip_service.list_join_requests(trip_id, current_user)
+        business_service.leave_trip(trip_id, current_user)
+    except TripNotFoundError as error:
+        raise HTTPException(status_code=404, detail="旅行不存在") from error
+
+
+@router.get("/{trip_id}/join-requests")
+def list_join_requests(trip_id: str, include_resolved: bool = False, current_user: User = Depends(get_current_user)):
+    try:
+        return trip_service.list_join_requests(trip_id, current_user, include_resolved)
+    except TripNotFoundError as error:
+        raise HTTPException(status_code=404, detail="旅行不存在") from error
     except PermissionError as error:
         raise HTTPException(status_code=403, detail="只有发起人可以查看加入申请") from error
 
@@ -44,6 +55,8 @@ def list_join_requests(trip_id: str, current_user: User = Depends(get_current_us
 def review_join_request(trip_id: str, member_id: str, approve: bool, current_user: User = Depends(get_current_user)):
     try:
         return trip_service.review_join_request(trip_id, member_id, approve, current_user)
+    except TripNotFoundError as error:
+        raise HTTPException(status_code=404, detail="旅行不存在") from error
     except PermissionError as error:
         raise HTTPException(status_code=403, detail="只有发起人可以审批加入申请") from error
     except (MemberRemovalError, TripFullError) as error:

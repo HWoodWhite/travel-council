@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import pytest
 
 from app.schemas import Plan, PlanDay, TimelineNode
-from app.schemas.catalog import Poi
+from app.schemas.catalog import Poi, Route, RouteOption
 from app.schemas.planning_data import DataIssue
 from app.services import itinerary_logistics
 from app.services.itinerary_logistics import add_logistics, preserve_manual_logistics
@@ -145,6 +145,81 @@ def test_multiday_transport_queries_only_same_day_stops():
     assert [[n.poi_id for n in day.nodes] for day in result.days] == [[a.id, b.id], [c.id, d.id]]
     assert calls == [(a.id, b.id), (c.id, d.id)]
     assert result.transport_cost_per_member == 8 and result.estimated_cost_per_member == 18
+
+
+def test_offline_routes_use_maintained_facts_without_assuming_missing_fare():
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+
+    from app.repositories.catalog_repository import CatalogRepository
+    from app.repositories.sqlite_repository import SQLiteRepository
+    from app.schemas.catalog import CatalogImport
+    from app.services.planning_data_service import PlanningDataService
+
+    today = datetime.now(ZoneInfo("Asia/Shanghai")).date()
+    travel_day = today + timedelta(days=1)
+    a, b = poi("poi:offline-a", "第一站"), poi("poi:offline-b", "第二站")
+    stored_route = Route(from_poi_id=a.id, to_poi_id=b.id, mode="transit", quality="verified",
+                         duration_minutes=14, walking_minutes=0, cost_cny=None, sources=[SOURCE],
+                         valid_from=today, valid_until=travel_day, service_date=travel_day, departure_time="10:00")
+    repository = SQLiteRepository(":memory:")
+    try:
+        catalog = CatalogRepository(repository)
+        catalog.import_catalog(CatalogImport(pois=[a, b], routes=[stored_route]))
+        evidence = PlanningDataService(repository)
+        ctx = context()
+        ctx.trip.start_date = ctx.trip.end_date = travel_day.isoformat()
+        plan = plan_with_days([node(a, "09:00", "10:00", 10), node(b, "10:20", "11:00")])
+
+        def offline_supply(_, request):
+            assert not request.allow_online
+            bundle = evidence.prepare(request)
+            assert bundle.external_requests == 0
+            return bundle
+
+        result = add_logistics(ctx, plan, catalog, offline_supply,
+                               {"budget_per_member": 50, "walking_limit_minutes": 10}, False)
+        leg = result.days[0].transfers[0]
+        assert leg.selected is not None and leg.selected.mode == "transit"
+        assert leg.selected.duration_minutes == 14 and leg.selected.reference_cost_per_member_cny is None
+        assert result.estimated_cost_per_member == 10 and result.budget_status == "undetermined"
+    finally:
+        repository.connection.close()
+
+
+def test_walk_cap_applies_independently_to_two_transfers_in_one_day():
+    a, b, c = [poi(f"poi:{index}", f"游览地点{index}") for index in range(3)]
+    plan = plan_with_days([node(a, "09:00", "10:00"), node(b, "10:20", "11:00"), node(c, "11:20", "12:00")])
+    catalog = SimpleNamespace(get_poi={p.id: p for p in (a, b, c)}.get)
+
+    def supply(_, request):
+        walk = SimpleNamespace(duration_minutes=15, walking_minutes=15, cost_cny=0, taxi_cost_per_vehicle_cny=None)
+        legs = [SimpleNamespace(index=i, status="available", route=walk) for i, leg in enumerate(request.legs)
+                if leg.mode == "walking"]
+        return SimpleNamespace(legs=legs, issues=[], external_requests=0)
+
+    add_logistics(context(), plan, catalog, supply, {"budget_per_member": 100, "walking_limit_minutes": 20}, True)
+    assert [leg.selected_mode for leg in plan.days[0].transfers] == ["walking", "walking"]
+
+
+def test_transit_route_preserves_the_longest_walk_from_its_primary_option():
+    a, b = [poi(f"poi:{index}", f"游览地点{index}") for index in range(2)]
+    plan = plan_with_days([node(a, "09:00", "10:00"), node(b, "11:00", "12:00")])
+    catalog = SimpleNamespace(get_poi={p.id: p for p in (a, b)}.get)
+    primary = RouteOption(provider_index=0, duration_minutes=55, walking_minutes=30, max_continuous_walking_minutes=15)
+    route = Route(from_poi_id=a.id, to_poi_id=b.id, mode="transit", duration_minutes=55, walking_minutes=30,
+                  cost_cny=4, quality="estimated", valid_from="2026-11-18", valid_until="2026-11-18", sources=[SOURCE],
+                  alternatives=[RouteOption(provider_index=1, duration_minutes=45, walking_minutes=35,
+                                            max_continuous_walking_minutes=35), primary])
+
+    def supply(_, request):
+        legs = [SimpleNamespace(index=i, status="available", route=route) for i, leg in enumerate(request.legs)
+                if leg.mode == "transit"]
+        return SimpleNamespace(legs=legs, issues=[], external_requests=0)
+
+    add_logistics(context(), plan, catalog, supply, {"budget_per_member": 100, "walking_limit_minutes": 20}, True)
+    selected = plan.days[0].transfers[0].selected
+    assert (selected.mode, selected.walking_minutes, selected.max_continuous_walking_minutes) == ("transit", 30, 15)
 
 
 @pytest.mark.parametrize("available,cached_last,expected_online,expected_resolved", [

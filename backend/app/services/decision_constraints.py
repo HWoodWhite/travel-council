@@ -7,6 +7,8 @@ constraint changes.
 """
 from collections.abc import Mapping
 
+from ..schemas.business import MemberDecisionView, MemberPlaceEffect
+
 
 def _value(item, key, default=None):
     return item.get(key, default) if isinstance(item, Mapping) else getattr(item, key, default)
@@ -22,7 +24,7 @@ again to an already-effective view is idempotent.
 """
     result = [preference.model_copy(deep=True) for preference in preferences]
     for decision in decisions or []:
-        if _value(decision, "status") != "confirmed":
+        if _value(decision, "status") != "confirmed" or _value(decision, "withdrawn", False):
             continue
         if _value(decision, "kind") not in {"place_selection", "hard_conflict"}:
             continue
@@ -56,3 +58,43 @@ again to an already-effective view is idempotent.
             ))
             preference.avoid = [place for place in preference.avoid if place.strip() not in waive_avoid]
     return result
+
+
+def member_place_decision(decision, preference, catalog):
+    """Project only the viewer's implicated terms and trusted catalog labels."""
+    if decision.kind not in {"place_selection", "hard_conflict"} or decision.withdrawn or not decision.option_effects:
+        return None
+    index = decision.selected_option_index
+    selected = decision.option_effects[index] if index is not None and index < len(decision.option_effects) else None
+    effects = []
+    for requirement, values in (("must_visit", preference.must_visit), ("avoid", preference.avoid)):
+        for term in dict.fromkeys(value.strip() for value in values if value.strip()):
+            if requirement == "must_visit":
+                relevant = any(term in option.replace_must_visit or term in option.assign_must_visit_city
+                               or term in option.waive_must_visit for option in decision.option_effects)
+            else:
+                relevant = any(term in option.waive_avoid for option in decision.option_effects)
+            if not relevant:
+                continue
+            origin = catalog.get_poi(term)
+            effect = MemberPlaceEffect(requirement=requirement, term=origin.name if origin else term,
+                                       outcome="pending" if selected is None else "kept")
+            if selected is not None:
+                if term in (selected.waive_must_visit if requirement == "must_visit" else selected.waive_avoid):
+                    effect.outcome = "waived"
+                elif requirement == "must_visit":
+                    if term in selected.replace_must_visit:
+                        chosen = catalog.get_poi(selected.replace_must_visit[term])
+                        effect.outcome = "place_selected"
+                        if chosen:
+                            effect.place, effect.city = chosen.name, chosen.city
+                    elif term in selected.assign_must_visit_city:
+                        effect.outcome = "city_assigned"
+                        effect.city = selected.assign_must_visit_city[term]
+            effects.append(effect)
+    if not effects:
+        return None
+    return MemberDecisionView(
+        id=decision.id, target_version=decision.target_version, revision=decision.revision, status=decision.status,
+        effects=effects, acknowledged=decision.member_acknowledgements.get(preference.user_id) == decision.revision,
+    )

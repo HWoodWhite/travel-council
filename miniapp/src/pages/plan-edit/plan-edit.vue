@@ -31,8 +31,8 @@
         <text class="field-label">行程说明</text><textarea class="textarea" :value="draft.summary" :maxlength="-1" :disabled="formLocked" auto-height @input="updatePlanText('summary', $event)" />
         <text class="field-label">旅行节奏</text><picker :range="paceChoices" range-key="label" :value="paceIndex" :disabled="formLocked" @change="choosePace"><view class="picker">{{ paceChoices[paceIndex].label }}<text>⌄</text></view></picker>
         <text class="field-label">总人均费用估算（元）</text><input class="input" type="digit" :value="costText(draft.estimated_cost_per_member)" :disabled="formLocked" @input="updateTotalCost" />
-        <text class="note">节点费用合计：{{ nodeCostLabel }}。总额还可包含未分摊到节点的其他费用；保存时总额不能低于节点合计。</text>
-        <button class="light" :disabled="formLocked || !Number.isFinite(nodeCostTotal)" @click="useNodeCostTotal">按节点费用更新总人均估算</button>
+        <text class="note">节点和现有交通费用合计 {{ costSubtotalLabel }}。总额可包含其他费用，保存时会扣除失效路线的费用。</text>
+        <button class="light" :disabled="formLocked || !Number.isFinite(costSubtotal)" @click="useCostSubtotal">按节点和交通费用更新总人均估算</button>
       </view>
       <view v-for="day in draft.days" :key="day.day" class="day-card">
         <view class="day-heading"><text>第 {{ day.day }} 天</text><text>{{ day.nodes.length }} 项安排</text></view>
@@ -48,16 +48,16 @@
           </view>
           <view class="two-cols"><view><text class="field-label">开始时间</text><picker mode="time" :value="node.start_time" :disabled="formLocked" @change="updateNodeText(node.id, 'start_time', $event)"><view class="picker">{{ node.start_time }}<text>⌄</text></view></picker></view><view><text class="field-label">结束时间</text><picker mode="time" :value="node.end_time" :disabled="formLocked" @change="updateNodeText(node.id, 'end_time', $event)"><view class="picker">{{ node.end_time }}<text>⌄</text></view></picker></view></view>
           <text v-if="isUnverifiedLocation(node)" class="note">地点待核实。{{ node.estimated_cost > 0 ? '你填写的估算已计入当前节点合计，实际价格仍待核实。' : '费用未知，未计入当前费用合计；可填写个人估算，0不代表免费。' }}</text>
-          <text v-else-if="node.cost_status === 'unknown' && node.estimated_cost === 0" class="note">票价尚未核实；0不代表免费，可填写个人估算。</text>
-          <text class="field-label">此安排的人均费用估算（元）</text><input class="input" type="digit" :value="node.estimated_cost === 0 && node.cost_status !== 'verified' ? '' : costText(node.estimated_cost)" placeholder="可填写估算费用" :disabled="formLocked" @input="updateNodeCost(node.id, $event)" />
+          <text v-else-if="node.cost_status === 'unknown' && node.estimated_cost === 0" class="note">{{ node.type === 'meal' ? '餐饮人均费用待核实。可留空，也可填写个人估算。' : '费用待核实。可留空，也可填写个人估算。' }}</text>
+          <text class="field-label">此安排的人均费用估算（元）</text><input class="input" type="digit" :value="node.estimated_cost === 0 && node.cost_status !== 'verified' && node.cost_status !== 'estimated' ? '' : costText(node.estimated_cost)" placeholder="可填写估算费用" :disabled="formLocked" @input="updateNodeCost(node.id, $event)" />
           <text class="field-label">安排说明</text><textarea class="textarea" :value="node.description" :maxlength="-1" :disabled="formLocked" auto-height @input="updateNodeText(node.id, 'description', $event)" />
           <view class="place-note"><text>{{ node.poi_id ? '此安排已关联目录地点。名称、费用和时间仍需核对。' : '自定义安排：地点、营业时间与交通条件仍需核实。' }}</text></view>
           <view class="place-actions"><button :disabled="formLocked" @click="openCatalog(node.id)">搜索并关联地点</button><button v-if="node.poi_id" :disabled="formLocked" @click="unlinkPoi(node.id)">解除地点关联</button></view>
           <view v-if="catalogNodeId === node.id" class="catalog-panel">
-            <text class="note">从 {{ node.city }} 的目录中明确选择地点。关联时填写地点名称和已知门票估算；未知门票需要自行输入估算，不会按免费处理。</text>
+            <text class="note">从 {{ node.city }} 的目录中选择地点。关联时会带入餐饮参考人均消费或景点门票。费用未知时可留空。</text>
             <view class="search-row"><input class="input" :value="catalogQuery" :disabled="formLocked" placeholder="输入地点名称关键词" @input="updateCatalogQuery" /><button :disabled="formLocked || catalogLoading" :loading="catalogLoading" @click="searchCatalog(false)">搜索</button></view>
             <text v-if="catalogError" class="inline-error">{{ catalogError }}</text>
-            <view v-for="poi in catalogResults" :key="poi.id" class="catalog-item"><view><text class="poi-name">{{ poi.name }}</text><text class="note">{{ poi.city || poi.province || '地区待核实' }} · {{ poi.ticket_cny === null ? '门票未知，需自行核实' : `目录门票 ¥${poi.ticket_cny}` }}</text></view><button :disabled="formLocked || catalogLoading" @click="selectPoi(node.id, poi)">关联</button></view>
+            <view v-for="poi in catalogResults" :key="poi.id" class="catalog-item"><view><text class="poi-name">{{ poi.name }}</text><text class="note">{{ poi.city || poi.province || '地区待核实' }} · {{ catalogCostLabel(poi) }}</text></view><button :disabled="formLocked || catalogLoading" @click="selectPoi(node.id, poi)">关联</button></view>
             <text v-if="catalogSearched && !catalogResults.length && !catalogLoading && !catalogError" class="note">本地目录暂无匹配项。可以保留自定义安排，并自行核实地点信息。</text>
             <button v-if="catalogHasMore" class="light" :disabled="formLocked || catalogLoading" @click="searchCatalog(true)">继续加载地点</button>
             <button class="light" :disabled="catalogLoading" @click="closeCatalog">收起地点搜索</button>
@@ -78,7 +78,8 @@ import { onBackPress, onHide, onLoad, onShow, onUnload } from '@dcloudio/uni-app
 import { ensureLogin } from '../../services/modules/auth'
 import { catalogApi } from '../../services/modules/catalog'
 import { useManualPlan } from '../../composables/useManualPlan'
-import { clonePlan, addNode, removeNode, moveNode, validateManualPlan, calculateNodeCostTotal, makeNewNode, parseCostInput } from '../../services/manual-plan-draft'
+import { clonePlan, addNode, removeNode, moveNode, validateManualPlan, calculateManualCostSubtotal, makeNewNode, parseCostInput,
+  setNodeCostEstimate, catalogPoiCost, attachCatalogPoi } from '../../services/manual-plan-draft'
 import type { Plan, TimelineNode } from '../../types/plan'
 import { isUnverifiedLocation } from '../../services/plan-cost'
 import type { Poi } from '../../types/catalog'
@@ -101,8 +102,8 @@ const localIssues = computed(() => draft.value && trip.value ? validateManualPla
 const hasLocalErrors = computed(() => localIssues.value.some((issue) => issue.severity === 'error'))
 const saveAllowed = computed(() => permitted.value && dirty.value && !busy.value && !refreshing.value && !conflict.value && !uncertain.value && !hasLocalErrors.value)
 const canSave = computed(() => saveAllowed.value && !pageAction.value)
-const nodeCostTotal = computed(() => draft.value ? calculateNodeCostTotal(draft.value) : NaN)
-const nodeCostLabel = computed(() => Number.isFinite(nodeCostTotal.value) ? `¥${nodeCostTotal.value.toFixed(2)}` : '请先核对各节点费用')
+const costSubtotal = computed(() => draft.value ? calculateManualCostSubtotal(draft.value, base.value ?? draft.value) : NaN)
+const costSubtotalLabel = computed(() => Number.isFinite(costSubtotal.value) ? `¥${costSubtotal.value.toFixed(2)}` : '待核对')
 const catalogNodeId = ref(''), catalogQuery = ref(''), catalogResults = ref<Poi[]>([]), catalogLoading = ref(false), catalogError = ref('')
 const catalogHasMore = ref(false), catalogSearched = ref(false)
 let catalogOffset = 0, catalogRevision = 0, visible = false, lifecycle = 0, exitApproved = false, nativeAlertEnabled = false
@@ -129,12 +130,12 @@ function mutate(change: (plan: Plan) => void) {
 }
 function updatePlanText(key: 'name' | 'summary', event: unknown) { const value = textValue(event); if (value !== undefined) mutate((plan) => { plan[key] = value }) }
 function updateTotalCost(event: unknown) { const value = textValue(event); if (value !== undefined) mutate((plan) => { plan.estimated_cost_per_member = parseCostInput(value) }) }
-function useNodeCostTotal() { if (Number.isFinite(nodeCostTotal.value)) mutate((plan) => { plan.estimated_cost_per_member = nodeCostTotal.value }) }
+function useCostSubtotal() { if (Number.isFinite(costSubtotal.value)) mutate((plan) => { plan.estimated_cost_per_member = Number(costSubtotal.value.toFixed(2)) }) }
 function choosePace(event: unknown) { const item = paceChoices[Number(eventValue(event))]; if (item) mutate((plan) => { plan.pace = item.key }) }
 function updateDayTheme(day: number, event: unknown) { const value = textValue(event); if (value !== undefined) mutate((plan) => { const item = plan.days.find((item) => item.day === day); if (item) item.theme = value }) }
 function chooseDayCity(day: number, event: unknown) { const city = cityChoices.value[Number(eventValue(event))]; if (city) mutate((plan) => { const item = plan.days.find((item) => item.day === day); if (item) item.city = city }) }
 function updateNodeText(id: string, key: 'title' | 'description' | 'start_time' | 'end_time', event: unknown) { const value = textValue(event); if (value !== undefined) mutate((plan) => { const node = findNode(plan, id); if (node) node[key] = value }) }
-function updateNodeCost(id: string, event: unknown) { const value = textValue(event); if (value !== undefined) mutate((plan) => { const node = findNode(plan, id); if (node) { node.estimated_cost = parseCostInput(value); node.cost_status = node.estimated_cost > 0 ? 'estimated' : 'unknown' } }) }
+function updateNodeCost(id: string, event: unknown) { const value = textValue(event); if (value !== undefined) mutate((plan) => { const node = findNode(plan, id); if (node) setNodeCostEstimate(node, value) }) }
 function chooseNodeCity(id: string, event: unknown) { const city = cityChoices.value[Number(eventValue(event))]; if (city) mutate((plan) => { const node = findNode(plan, id); if (node && node.city !== city) { node.city = city; node.poi_id = null } }); if (catalogNodeId.value === id) closeCatalog() }
 function chooseNodeType(id: string, event: unknown) { const item = nodeTypes[Number(eventValue(event))]; if (item) mutate((plan) => { const node = findNode(plan, id); if (node && node.type !== item.key) { node.type = item.key; node.poi_id = null } }) }
 
@@ -230,17 +231,20 @@ async function searchCatalog(more: boolean) {
     if (current(epoch, requestedTrip, requestedUser) && request === catalogRevision) catalogError.value = caught instanceof Error ? caught.message : '目录暂时无法读取，请重试。'
   } finally { if (current(epoch, requestedTrip, requestedUser) && request === catalogRevision) catalogLoading.value = false }
 }
+function catalogCostLabel(poi: Poi) {
+  const cost = catalogPoiCost(poi)
+  const label = poi.category === 'meal' ? '餐饮参考人均' : '目录门票'
+  return cost === null ? `${label}待核实` : `${label} ¥${cost}`
+}
 function selectPoi(id: string, poi: Poi) {
   if (formLocked.value) return
   mutate((plan) => {
     const node = findNode(plan, id)
-    if (!node) return
-    node.poi_id = poi.id; node.title = poi.name; node.type = poi.category === 'meal' ? 'meal' : 'poi'
-    if (poi.city && cityChoices.value.includes(poi.city)) node.city = poi.city
-    node.estimated_cost = poi.ticket_cny === null ? NaN : poi.ticket_cny
+    if (node) attachCatalogPoi(node, poi, cityChoices.value)
   })
   closeCatalog()
-  actionMessage.value = poi.ticket_cny === null ? '已关联地点，但目录门票未知。请核实后填写此安排的人均费用估算。' : '已关联地点并填写目录门票作为费用估算起点，请继续核对其他费用和时间。'
+  actionMessage.value = catalogPoiCost(poi) === null ? '已关联地点。费用待核实，可留空或填写个人估算。'
+    : `已关联地点并填入${catalogCostLabel(poi)}。请核对实际费用和时间。`
 }
 function unlinkPoi(id: string) { mutate((plan) => { const node = findNode(plan, id); if (node) node.poi_id = null }); actionMessage.value = '已解除目录地点关联，请自行核实安排与相关条件。' }
 

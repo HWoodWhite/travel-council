@@ -1,4 +1,5 @@
 import type { ConfirmationRecord, VersionEntry, VersionOverview } from '../types/business'
+import type { FeedbackNodeAnchor } from '../types/plan'
 
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
 
@@ -42,4 +43,17 @@ export function getConfirmationSummary(overview: VersionOverview, selectedPlanId
     manualRevision: overview.manual_revision,
     appliesToOriginal: overview.confirmation_applies_to_original || overview.manual_revision > 0,
   }
+}
+
+/** Saved feedback predates manual edits; a matching current node ID cannot identify its original context. */
+export function savedFeedbackNodeLabel(
+  nodeId: string,
+  manualRevision: number,
+  originalNodes: FeedbackNodeAnchor[] | null,
+  currentChoices: { id: string; label: string }[],
+): string {
+  if (!manualRevision) return currentChoices.find((node) => node.id === nodeId)?.label || '原安排详情无法读取'
+  const node = Array.isArray(originalNodes) ? originalNodes.find((node) => node.node_id === nodeId) : undefined
+  if (!node) return 'AI 原版关联安排的详情无法读取'
+  return `AI 原版 · ${node.date || `第 ${node.day} 天`} · ${node.start_time}–${node.end_time} · ${node.title}`
 }

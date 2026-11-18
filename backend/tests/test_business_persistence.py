@@ -31,7 +31,7 @@ def test_plan_feedback_confirmation_manual_history_survive_reopen(tmp_path, monk
     path = tmp_path / "persist.db"
     service = make_service(monkeypatch, path)
     trip, user = create_trip(service)
-    payload = RunRequest(request_id=str(uuid4()), force=True)
+    payload = RunRequest(request_id=str(uuid4()), force=True, expected_member_submissions={user.id: False})
     run = service.start_run(trip.id, user, payload)
     service.execute_run(trip.id, run.id)
     plan = service.get_plan(trip.id, user).plan
@@ -68,7 +68,8 @@ def test_restart_recovers_pending_runs_without_resurrection(tmp_path, monkeypatc
     path = tmp_path / "recover.db"
     service = make_service(monkeypatch, path)
     trip, user = create_trip(service)
-    run = service.start_run(trip.id, user, RunRequest(request_id=str(uuid4()), force=True))
+    run = service.start_run(trip.id, user, RunRequest(request_id=str(uuid4()), force=True,
+                                                    expected_member_submissions={user.id: False}))
     if dissolved:
         with service.store.transaction(trip.id) as (stored_trip, state):
             stored_trip.status = "dissolved"
@@ -79,7 +80,8 @@ def test_restart_recovers_pending_runs_without_resurrection(tmp_path, monkeypatc
         assert reopened.get_run(trip.id, run.id, user).status == ("cancelled" if dissolved else "failed")
         assert reopened.repo.get_trip(trip.id).status == ("dissolved" if dissolved else "collecting")
         if not dissolved:
-            retry = reopened.start_run(trip.id, user, RunRequest(request_id=str(uuid4()), force=True))
+            retry = reopened.start_run(trip.id, user, RunRequest(request_id=str(uuid4()), force=True,
+                                                               expected_member_submissions={user.id: False}))
             reopened.execute_run(trip.id, retry.id)
             assert reopened.get_run(trip.id, retry.id, user).status == "completed"
     finally:
