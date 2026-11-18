@@ -9,13 +9,17 @@ import pytest
 from app.repositories.sqlite_repository import SQLiteRepository
 from app.repositories.catalog_repository import CatalogRepository
 from app.repositories.planning_data_repository import PlanningDataRepository
+from app.schemas import Plan, PlanDay, TimelineNode
 from app.schemas.catalog import CatalogImport, Poi, OpeningRule, Route
 from app.schemas.planning_data import PlaceQuery, PlanningDataRequest, LegQuery
 from app.services.amap_catalog import AmapCatalogClient, MapDataError
+from app.services.b_planning_provider import BPlanningProvider
+from app.services.itinerary_logistics import add_logistics
 from app.services.map_data_service import MapDataService
 from app.services.map_usage import MapUsage, MapUsageLimit
 from app.services.opening_service import opening_for_date
 from app.services.planning_data_service import PlanningDataService
+from app.services.planning_port import PlanningInput
 from test_business_persistence import make_service, create_trip
 from app.schemas.business import RunRequest
 
@@ -274,17 +278,22 @@ def test_usage_budget_is_shared_across_connections_and_month_rolls(tmp_path):
     now = [datetime(2026,11,13,tzinfo=ZoneInfo("Asia/Shanghai")).timestamp()]
     usages = [MapUsage(r, clock=lambda: now[0], limits={"search": (2,3), "lbs": (2,3)}) for r in repos]
     try:
+        assert usages[0].remaining("search") == 2
         with ThreadPoolExecutor(max_workers=2) as pool:
             reserved = list(pool.map(lambda u: u.reserve("v3/place/text"), usages))
         waits = sorted(wait for _, wait in reserved)
         assert waits[0] == 0 and abs(waits[1] - .55) < 1e-5
+        assert usages[1].remaining("search") == 0
+        assert usages[1].remaining("lbs") == 2
         with pytest.raises(MapUsageLimit):
             usages[0].reserve("v5/place/detail")
         now[0] += 86400
+        assert usages[0].remaining("search") == 1
         usages[0].reserve("v3/place/text")
         with pytest.raises(MapUsageLimit):
             usages[1].reserve("v5/place/detail")
         now[0] += 31*86400
+        assert usages[1].remaining("search") == 2
         usages[1].reserve("v3/place/text")
         assert usages[0].summary()["counts"][0]["attempts"] == 1
     finally:
@@ -316,6 +325,55 @@ def test_run_bundle_is_scoped_idempotent_and_immutable(tmp_path, monkeypatch):
             reopened.connection.close()
     finally:
         service.repo.connection.close()
+
+
+def test_route_repair_reuses_frozen_bundles_without_charging_their_requests(tmp_path, monkeypatch):
+    monkeypatch.setenv("AMAP_ROUTE_DAILY_LIMIT", "4")
+    service = make_service(monkeypatch, tmp_path / "route-repair.db")
+    trip, user = create_trip(service)
+    repo = service.repo
+    try:
+        run = service.start_run(trip.id, user, RunRequest(request_id="route-repair", force=True))
+        ctx = PlanningInput(trip=trip, target_version=1, preferences=[], previous_plan=None, feedback=[],
+                            decisions=[], run_id=run.id)
+        catalog = CatalogRepository(repo)
+        places = [poi(f"第{i+1}站", f"amap:B0000{i+1}").model_copy(update={"city": "广州"}) for i in range(4)]
+        catalog.import_catalog(CatalogImport(pois=places))
+        usage = MapUsage(repo)
+        attempts = []
+
+        def route_response(request):
+            attempts.append(request.url.path)
+            path = {"duration": "600", "distance": "500"}
+            group = "transits" if request.url.path.endswith("transit/integrated") else "paths"
+            return httpx.Response(200, json={"status": "1", "route": {group: [path]}})
+
+        client = AmapCatalogClient("test", transport=httpx.MockTransport(route_response), usage=usage)
+        data = PlanningDataService(repo, client)
+        provider = BPlanningProvider(repository=repo, catalog=catalog, data_service=data)
+        nodes = [TimelineNode(id=poi.id, poi_id=poi.id, type="poi", city=poi.city, title=poi.name,
+                              start_time=f"{9 + i:02}:00", end_time=f"{9 + i:02}:30", description="")
+                 for i, poi in enumerate(places)]
+        candidate = Plan(id="plan", trip_id=trip.id, version=1, name="路线", score=80, summary="",
+                         pace="balanced", estimated_cost_per_member=0,
+                         days=[PlanDay(day=1, city="广州", theme="", nodes=nodes[:3])])
+        add_logistics(ctx, candidate, catalog, provider._supply, provider._constraints(ctx), True,
+                      map_requests_available=2)
+        assert len(attempts) == 2 and usage.remaining("lbs") == 2
+        frozen = [json.loads(row[0]) for row in repo.connection.execute("SELECT payload FROM planning_data_bundles")]
+        assert [bundle["external_requests"] for bundle in frozen] == [1, 1]
+
+        repaired = candidate.model_copy(deep=True)
+        repaired.days[0].nodes.append(nodes[-1])
+        planning_request = provider._build_request(ctx).model_copy(update={"allow_online": True})
+        provider._check_transfers(ctx, repaired, planning_request)
+        assert len(attempts) == 4 and usage.remaining("lbs") == 0
+        assert [leg.selected_mode for leg in repaired.days[0].transfers] == ["walking", "walking", "walking"]
+        for bundle in frozen:
+            repeated = data.prepare_for_run(trip.id, run.id, bundle["request"])
+            assert repeated.model_dump(mode="json") == bundle
+    finally:
+        repo.connection.close()
 
 
 def test_nearby_is_bounded_cached_and_does_not_claim_dietary_safety(repo):

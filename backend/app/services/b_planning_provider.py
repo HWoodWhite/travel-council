@@ -44,6 +44,7 @@ from .decision_constraints import effective_preferences
 from .opening_service import opening_for_date
 from .itinerary_logistics import add_logistics, minutes
 from .itinerary_candidates import expand_candidates, visit_candidate
+from .map_usage import MapUsage
 
 logger = logging.getLogger(__name__)
 
@@ -518,6 +519,8 @@ class BPlanningProvider:
             return service.prepare(request)
         if not context.run_id:
             raise PlannerError("规划上下文缺少 run_id，无法绑定任务供数")
+        if request.legs:
+            return service.prepare_for_run(context.trip.id, context.run_id, request, current_attempts_only=True)
         return service.prepare_for_run(context.trip.id, context.run_id, request)
 
     def _prepare(self, context: PlanningInput, request: PlanningDataRequest) -> PlanningDataBundle:
@@ -585,9 +588,12 @@ class BPlanningProvider:
                 if p.status in {"not_found", "unavailable"} and p.query in required]
 
     def _check_transfers(self, context: PlanningInput, plan: Plan, request: PlanningDataRequest) -> Plan:
+        map_requests_available = None
         if request.allow_online:
             self._refresh_selected_details(context, plan)
-        return add_logistics(context, plan, self.catalog, self._supply, self._constraints(context), request.allow_online)
+            map_requests_available = MapUsage(self.repository).remaining("lbs")
+        return add_logistics(context, plan, self.catalog, self._supply, self._constraints(context),
+                             request.allow_online, map_requests_available=map_requests_available)
 
     def _refresh_selected_details(self, context, plan):
         """Only enrich final stops, with a separate bounded acquisition budget.

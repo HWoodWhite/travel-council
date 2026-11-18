@@ -1,6 +1,6 @@
 """Attach sourced transport estimates to a planned itinerary."""
 from datetime import date, datetime, timedelta
-from math import ceil
+from math import ceil, cos, hypot, radians
 import re
 from time import monotonic
 
@@ -13,7 +13,8 @@ MODES = ("walking", "transit", "driving")
 MODE_LABELS = {"walking": "步行", "transit": "公交地铁", "driving": "驾车"}
 ROUTE_NOTICE = "待核实｜行程交通："
 ROUTE_REQUEST_LIMIT = 36
-ROUTE_PAIR_LIMIT = 12
+ROUTE_TIME_LIMIT_SECONDS = 65
+PROJECT_ROUTE_LIMIT_NOTICE = "项目高德路线查询额度已用完"
 DAILY_END = re.compile(r"(?:每天|每日|两天|各天)(?:所有安排)?[^。；，]{0,10}?(?:最晚|不晚于|不得晚于)\s*([0-2]\d[:：][0-5]\d)")
 
 
@@ -87,20 +88,29 @@ def _shift_suffix(context, catalog, day, index, delta, service_day):
     return changes
 
 
-def _options(context, supply, endpoints, service_day, leave, limit, online):
+def _options(context, supply, endpoints, service_day, leave, modes, limit, offline_reason):
     start, stop = endpoints
-    data = supply(context, PlanningDataRequest(visit_date=service_day, revision=2, allow_online=online, max_requests=limit,
+    data = supply(context, PlanningDataRequest(visit_date=service_day, revision=2, allow_online=not offline_reason,
+        max_requests=max(1, limit),
         places=[endpoint("start", start, service_day), endpoint("stop", stop, service_day)],
         legs=[LegQuery(from_key="start", to_key="stop", mode=mode, service_date=service_day,
-                       departure_time=clock(leave) if mode == "transit" else None) for mode in MODES]))
+                       departure_time=clock(leave) if mode == "transit" else None) for mode in modes]))
     legs = {l.index: l for l in data.legs}
-    options = []
-    for index, mode in enumerate(MODES):
+    issues = {i.leg_index: i for i in reversed(data.issues) if i.leg_index is not None}
+    options = {}
+    for index, mode in enumerate(modes):
         leg = legs.get(index)
         route = leg.route if leg and leg.status == "available" else None
         if not route:
-            reason = next((i.message for i in data.issues if i.leg_index == index), "本轮未获得路线")
-            options.append(TransferOption(mode=mode, note=reason))
+            issue = issues.get(index)
+            code = getattr(issue, "code", None)
+            if code == "offline_route_missing" and offline_reason:
+                reason = offline_reason
+            elif code == "request_budget":
+                reason = "本轮分配的该路段路线查询预算已用完"
+            else:
+                reason = issue.message if issue else "本轮未获得路线"
+            options[mode] = TransferOption(mode=mode, note=reason)
             continue
         note = None
         cost = route.cost_cny
@@ -109,10 +119,11 @@ def _options(context, supply, endpoints, service_day, leave, limit, online):
             members = len(context.trip.members) or 1
             cost = ceil(members / 4) * vehicle / members if vehicle is not None else None
             note = "打车参考，每车最多 4 人并按小队人数均摊；实际车费和用车条件待核实"
-        options.append(TransferOption(mode=mode, duration_minutes=route.duration_minutes,
+        options[mode] = TransferOption(mode=mode, duration_minutes=route.duration_minutes,
             walking_minutes=route.walking_minutes, reference_cost_per_member_cny=round(cost, 2) if cost is not None else None,
-            taxi_cost_per_vehicle_cny=vehicle, note=note))
-    return options, data.external_requests
+            taxi_cost_per_vehicle_cny=vehicle, note=note)
+    quota_exhausted = any(getattr(issue, "code", None) == "project_budget" for issue in issues.values())
+    return [options[mode] for mode in MODES if mode in options], data.external_requests, quota_exhausted
 
 
 def _rank(option, gap, remaining_cost, remaining_walk):
@@ -141,60 +152,118 @@ def same_site(a, b):
     return bool(left in identities(b) or right in identities(a) or (left and left == right))
 
 
-def _plan_transfers(context, plan, catalog, supply, constraints):
+def _departure(left, rest):
+    rest_end = minutes(rest.end_time) if rest else None
+    return rest_end if rest_end is not None else minutes(left.end_time)
+
+
+def _day_pairs(day, catalog):
+    pairs = []
+    previous, rest = None, None
+    for index, node in enumerate(day.nodes):
+        if node.type == "rest":
+            rest = node
+            continue
+        left, previous = previous, node
+        after_rest, rest = rest, None
+        if not left or (left.poi_id and left.poi_id == node.poi_id):
+            continue
+        departure, arrival = _departure(left, after_rest), minutes(node.start_time)
+        if departure is None or arrival is None or departure > arrival:
+            continue  # The business Validator catches malformed clocks and overlap.
+        endpoints = (lookup_place(catalog, left), lookup_place(catalog, node))
+        pairs.append((index, left, node, after_rest, endpoints if all(has_coordinates(p) for p in endpoints) else None))
+    return pairs
+
+
+def _rounds_by_queryable_leg(pairs_by_day):
+    rounds = []
+    for day_index, pairs in enumerate(pairs_by_day):
+        round_index = 0
+        for pair in pairs:
+            if round_index == len(rounds):
+                rounds.append([])
+            rounds[round_index].append((day_index, pair))
+            if pair[-1] is not None:
+                round_index += 1
+    return rounds
+
+
+def _mode_order(endpoints, internal):
+    if internal:
+        return ("walking",)
+    start, stop = endpoints
+    a = start.exit_location or start.entrance_location or (start.longitude, start.latitude)
+    b = stop.entrance_location or (stop.longitude, stop.latitude)
+    # Straight-line distance orders the online attempts. Route evidence still comes from A.
+    longitude_scale = 111 * cos(radians((a[1] + b[1]) / 2))
+    distance_km = hypot((a[0] - b[0]) * longitude_scale, (a[1] - b[1]) * 111)
+    if start.city == stop.city and distance_km <= 1.5:
+        return MODES
+    return ("transit", "driving", "walking")
+
+
+def _plan_transfers(context, plan, catalog, supply, constraints, map_requests_available):
     first = date.fromisoformat(context.trip.start_date)
     remaining_cost = constraints["budget_per_member"]
     if remaining_cost is not None:
         remaining_cost -= sum(node.estimated_cost for day in plan.days for node in day.nodes)
-    remaining_requests, remaining_pairs = ROUTE_REQUEST_LIMIT, ROUTE_PAIR_LIMIT
-    external_deadline = min(monotonic() + 65, getattr(context, "evidence_deadline", None) or float("inf"))
-    for day in plan.days:
-        if not 1 <= day.day <= context.trip.days:
-            continue
-        service_day = first + timedelta(days=day.day - 1)
-        previous = None
-        rest_until = None
-        walking_limit = constraints["walking_limit_minutes"]
-        remaining_walk = walking_limit
-        for index, node in enumerate(day.nodes):
-            if node.type == "rest":
-                rest_until = minutes(node.end_time)
-                continue
-            left, previous = previous, node
-            rest_end, rest_until = rest_until, None
-            if not left or (left.poi_id and left.poi_id == node.poi_id):
-                continue
+    external_deadline = min(monotonic() + ROUTE_TIME_LIMIT_SECONDS,
+                            getattr(context, "evidence_deadline", None) or float("inf"))
+    remaining_requests = ROUTE_REQUEST_LIMIT
+    if map_requests_available is not None:
+        remaining_requests = min(remaining_requests, map_requests_available)
+    quota_limited = map_requests_available is not None and map_requests_available <= ROUTE_REQUEST_LIMIT
+    days = [day for day in plan.days if 1 <= day.day <= context.trip.days]
+    pairs_by_day = [_day_pairs(day, catalog) for day in days]
+    remaining_pairs = sum(pair[-1] is not None for pairs in pairs_by_day for pair in pairs)
+    walking_left = [constraints["walking_limit_minutes"]] * len(days)
+    warnings_by_day = [[] for day in days]
+    # Only queryable legs advance a day's round. Within-day ordering still
+    # matters because an earlier leg can shift the next transit departure.
+    for group in _rounds_by_queryable_leg(pairs_by_day):
+        for day_index, pair in group:
+            day = days[day_index]
+            warnings = warnings_by_day[day_index]
+            service_day = first + timedelta(days=day.day - 1)
+            index, left, node, rest, endpoints = pair
             label = f"第{day.day}天「{left.title} → {node.title}」"
-            arrival = minutes(node.start_time)
-            departure = rest_end if rest_end is not None else minutes(left.end_time)
-            if departure is None or arrival is None or departure > arrival:
-                continue  # The business Validator catches malformed clocks and overlap.
-            endpoints = (lookup_place(catalog, left), lookup_place(catalog, node))
-            if not all(has_coordinates(p) for p in endpoints) or not remaining_pairs:
-                reason = ("缺少路线端点坐标" if not all(has_coordinates(p) for p in endpoints) else "本次比较达到查询上限")
-                plan.warnings.append(f"{ROUTE_NOTICE}{label}{reason}，交通耗时及费用待核实。")
-                day.transfers.append(PlanTransfer(from_node_id=left.id, to_node_id=node.id, from_title=left.title,
-                    to_title=node.title, departure_time=clock(departure), requires_review=True,
-                    options=[TransferOption(mode=mode, note=reason) for mode in MODES]))
-                continue
-            online = remaining_requests > 0 and monotonic() < external_deadline
-            options, used = _options(context, supply, endpoints, service_day, departure, max(1, min(3, remaining_requests)), online)
-            remaining_requests -= used
-            remaining_pairs -= 1
+            departure = _departure(left, rest)
             summary = PlanTransfer(from_node_id=left.id, to_node_id=node.id, from_title=left.title,
-                to_title=node.title, departure_time=clock(departure), options=options)
+                                   to_title=node.title, departure_time=clock(departure))
             day.transfers.append(summary)
-            gap = arrival - departure
+            if endpoints is None:
+                reason = "缺少路线端点坐标"
+                warnings.append(f"{ROUTE_NOTICE}{label}{reason}，交通耗时及费用待核实。")
+                summary.requires_review = True
+                summary.options = [TransferOption(mode=mode, note=reason) for mode in MODES]
+                continue
+            internal = same_site(*endpoints)
+            modes = _mode_order(endpoints, internal)
+            offline_reason = None
+            if remaining_requests <= 0:
+                offline_reason = PROJECT_ROUTE_LIMIT_NOTICE if quota_limited else "本次路线比较外部请求预算已用完"
+            elif monotonic() >= external_deadline:
+                offline_reason = "本次路线比较时间预算已用完"
+            # Use at least one attempt per leg while quota allows, then use
+            # spare attempts for more modes. Cache hits leave quota for later legs.
+            allowance = min(len(modes), max(1, remaining_requests // remaining_pairs))
+            remaining_pairs -= 1
+            options, used, quota_exhausted = _options(context, supply, endpoints, service_day, departure,
+                                                      modes, allowance, offline_reason)
+            remaining_requests = 0 if quota_exhausted else remaining_requests - used
+            quota_limited |= quota_exhausted
+            summary.options = options
+            gap = minutes(node.start_time) - departure
+            remaining_walk = walking_left[day_index]
             available = sorted((o for o in options if o.duration_minutes is not None),
                                key=lambda o: _rank(o, gap, remaining_cost, remaining_walk))
-            internal = same_site(*endpoints)
             if internal:
                 # Roads to a scenic area's entrances do not prove that its
                 # internal exhibition can be reached by taxi/public transit.
-                available = [o for o in available if o.mode == "walking"]
-                summary.options = [o for o in options if o.mode == "walking"]
-                for option in summary.options:
-                    option.note = "同一场所内移动，仅比较步行；园内通道和无障碍条件仍需确认"
+                note = "同一场所内移动，仅比较步行；园内通道和无障碍条件仍需确认"
+                walking = options[0]
+                walking.note = f"{note}；{walking.note}" if walking.note else note
             for option in available:
                 if remaining_walk is not None and option.walking_minutes is not None and option.walking_minutes > remaining_walk:
                     continue
@@ -209,10 +278,10 @@ def _plan_transfers(context, plan, catalog, supply, constraints):
                 if remaining_cost is not None and option.reference_cost_per_member_cny is not None:
                     remaining_cost -= option.reference_cost_per_member_cny
                 if remaining_walk is not None and option.walking_minutes is not None:
-                    remaining_walk -= option.walking_minutes
+                    walking_left[day_index] -= option.walking_minutes
                 summary.requires_review = option.reference_cost_per_member_cny is None
                 if summary.requires_review:
-                    plan.warnings.append(f"{ROUTE_NOTICE}{label}{MODE_LABELS[option.mode]}费用待核实，未计入当前合计。")
+                    warnings.append(f"{ROUTE_NOTICE}{label}{MODE_LABELS[option.mode]}费用待核实，未计入当前合计。")
                 break
             if not summary.selected_mode:
                 summary.requires_review = True
@@ -220,12 +289,14 @@ def _plan_transfers(context, plan, catalog, supply, constraints):
                           if internal else "未获得可用路线" if not available else "在营业时间、步行上限或结束时间内无法自动排入现有方案")
                 reasons = list(dict.fromkeys(o.note for o in options if o.duration_minutes is None and o.note))
                 details = ("（" + "；".join(reasons) + "）") if not available and reasons else ""
-                plan.warnings.append(f"{ROUTE_NOTICE}{label}{reason}{details}，交通待核实。")
+                warnings.append(f"{ROUTE_NOTICE}{label}{reason}{details}，交通待核实。")
+    for warnings in warnings_by_day:
+        plan.warnings.extend(warnings)
     plan.estimated_cost_per_member = round(sum(n.estimated_cost for d in plan.days for n in d.nodes)
                                           + plan.transport_cost_per_member, 2)
 
 
-def add_logistics(context, plan, catalog, supply, constraints, online):
+def add_logistics(context, plan, catalog, supply, constraints, online, *, map_requests_available=None):
     plan.warnings = [w for w in plan.warnings if not w.startswith(ROUTE_NOTICE)]
     for day in plan.days:
         day.transfers = []
@@ -251,7 +322,7 @@ def add_logistics(context, plan, catalog, supply, constraints, online):
                 if not placeholder:
                     retained.append(node)
             day.nodes = retained
-        _plan_transfers(context, plan, catalog, supply, constraints)
+        _plan_transfers(context, plan, catalog, supply, constraints, map_requests_available)
     return plan
 
 

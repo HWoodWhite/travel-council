@@ -18,4 +18,6 @@ export { createConfirmationSession } from '../../src/services/confirmation-sessi
 export * from '../../src/services/manual-plan-draft'
 export * from '../../src/services/plan-cost'
 export * from '../../src/services/plan-warnings'
+export { usePlanWarnings } from '../../src/composables/usePlanWarnings'
+export { effectScope, ref } from 'vue'
 export { createManualPlanSession } from '../../src/services/manual-plan-session'

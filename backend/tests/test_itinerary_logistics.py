@@ -4,6 +4,8 @@ import pytest
 
 from app.schemas import Plan, PlanDay, TimelineNode
 from app.schemas.catalog import Poi
+from app.schemas.planning_data import DataIssue
+from app.services import itinerary_logistics
 from app.services.itinerary_logistics import add_logistics, preserve_manual_logistics
 from app.validators import validate_plan
 
@@ -143,6 +145,132 @@ def test_multiday_transport_queries_only_same_day_stops():
     assert [[n.poi_id for n in day.nodes] for day in result.days] == [[a.id, b.id], [c.id, d.id]]
     assert calls == [(a.id, b.id), (c.id, d.id)]
     assert result.transport_cost_per_member == 8 and result.estimated_cost_per_member == 18
+
+
+@pytest.mark.parametrize("available,cached_last,expected_online,expected_resolved", [
+    (200, False, 36, [5, 4, 6, 6, 3]),
+    (5, True, 5, [1, 1, 1, 1, 2]),
+    (0, True, 0, [0, 0, 0, 0, 1]),
+])
+def test_five_day_route_budget_reaches_later_days_and_reuses_cache(
+    available, cached_last, expected_online, expected_resolved,
+):
+    pair_counts = [5, 4, 6, 6, 3]
+    days, places = [], {}
+    for day, count in enumerate(pair_counts, start=1):
+        stops = []
+        for index in range(count + 1):
+            p = poi(f"poi:{day}-{index}", f"第{day}天地点{index}")
+            places[p.id] = p
+            stops.append(node(p, f"{9 + index:02d}:00", f"{9 + index:02d}:20"))
+        days.append(stops)
+    cached_endpoint = days[-1][-1].poi_id
+    attempts = []
+    walk = SimpleNamespace(duration_minutes=10, walking_minutes=10, cost_cny=0, taxi_cost_per_vehicle_cny=None)
+
+    def supply(_, request):
+        results, issues = [], []
+        used = 0
+        for index, leg in enumerate(request.legs):
+            cached = cached_last and request.places[-1].selected_poi_id == cached_endpoint and leg.mode == "walking"
+            if cached or (request.allow_online and used < request.max_requests):
+                if not cached:
+                    attempts.append(request.visit_date.day)
+                    used += 1
+                results.append(SimpleNamespace(index=index, status="available", route=walk))
+            else:
+                code = "request_budget" if request.allow_online else "offline_route_missing"
+                issues.append(DataIssue(code=code, message="路线未取得", leg_index=index))
+        return SimpleNamespace(legs=results, issues=issues, external_requests=used)
+
+    result = add_logistics(context(days=5), plan_with_days(*days), SimpleNamespace(get_poi=places.get), supply,
+                           {"budget_per_member": 100, "walking_limit_minutes": None}, True,
+                           map_requests_available=available)
+    assert [len(day.transfers) for day in result.days] == pair_counts
+    assert [sum(leg.selected_mode is not None for leg in day.transfers) for day in result.days] == expected_resolved
+    assert len(attempts) == expected_online
+    if attempts:
+        assert attempts[:5] == [18, 19, 20, 21, 22]
+    if available <= 5:
+        pending = [leg for day in result.days for leg in day.transfers if leg.requires_review]
+        assert pending and all("项目高德路线查询额度已用完" in leg.options[0].note for leg in pending)
+
+
+def test_later_transit_uses_shifted_departure_even_after_interleaving_days():
+    a, b, c, d, e = [poi(f"poi:{i}", f"地点{i}") for i in range(5)]
+    plan = plan_with_days(
+        [node(a, "09:00", "10:00"), node(b, "10:02", "10:32"), node(c, "10:50", "11:50")],
+        [node(d, "09:00", "10:00"), node(e, "10:20", "11:00")],
+    )
+    catalog = SimpleNamespace(get_poi={place.id: place for place in (a, b, c, d, e)}.get)
+    departures = []
+
+    def supply(ctx, request):
+        departures.append((request.visit_date.day, request.legs[1].departure_time))
+        return routes(ctx, request)
+
+    add_logistics(context(days=2), plan, catalog, supply,
+                  {"budget_per_member": 100, "walking_limit_minutes": 20}, True)
+    assert departures == [(18, "10:00"), (19, "10:00"), (18, "10:41")]
+
+
+def test_leading_missing_coordinates_do_not_delay_a_days_first_online_route():
+    a, b, c, d, e, f, g = [poi(f"poi:{i}", f"地点{i}") for i in range(7)]
+    plan = plan_with_days(
+        [node(a, "09:00", "09:30"), node(b, "10:00", "10:30"), node(c, "11:00", "11:30")],
+        [node(d, "09:00", "09:30"), node(e, "10:00", "10:30"),
+         node(f, "11:00", "11:30"), node(g, "12:00", "12:30")],
+    )
+    catalog = SimpleNamespace(get_poi={place.id: place for place in (a, b, c, f, g)}.get)
+    attempts = []
+    walk = SimpleNamespace(duration_minutes=10, walking_minutes=10, cost_cny=0, taxi_cost_per_vehicle_cny=None)
+
+    def supply(_, request):
+        if request.allow_online:
+            attempts.append((request.visit_date.day, request.places[0].selected_poi_id))
+            return SimpleNamespace(legs=[SimpleNamespace(index=0, status="available", route=walk)],
+                                   issues=[], external_requests=1)
+        return SimpleNamespace(legs=[], issues=[], external_requests=0)
+
+    add_logistics(context(days=2), plan, catalog, supply,
+                  {"budget_per_member": None, "walking_limit_minutes": None}, True, map_requests_available=2)
+    assert attempts == [(18, a.id), (19, f.id)]
+    assert [(leg.from_node_id, leg.selected_mode) for leg in plan.days[0].transfers] == [
+        (a.id, "walking"), (b.id, None),
+    ]
+    assert [(leg.from_node_id, leg.selected_mode) for leg in plan.days[1].transfers] == [
+        (d.id, None), (e.id, None), (f.id, "walking"),
+    ]
+    assert all("缺少路线端点坐标" in leg.options[0].note for leg in plan.days[1].transfers[:2])
+
+
+def test_expired_online_budget_uses_cache_and_only_walks_within_known_site(monkeypatch):
+    a = poi("poi:a", "景区")
+    b = poi("poi:b", "园内展馆", parent_poi_id=a.id)
+    c = poi("poi:c", "其他地点")
+    catalog = SimpleNamespace(get_poi={place.id: place for place in (a, b, c)}.get)
+    plan = plan_with_days([node(a, "09:00", "10:00"), node(b, "10:20", "11:00"), node(c, "11:20", "12:00")])
+    ctx = context()
+    ctx.evidence_deadline = 100
+    monkeypatch.setattr(itinerary_logistics, "monotonic", lambda: 100)
+    modes_by_pair = []
+
+    def supply(_, request):
+        assert not request.allow_online
+        modes_by_pair.append([leg.mode for leg in request.legs])
+        if request.places[-1].selected_poi_id == b.id:
+            route = SimpleNamespace(duration_minutes=8, walking_minutes=8, cost_cny=0, taxi_cost_per_vehicle_cny=None)
+            return SimpleNamespace(legs=[SimpleNamespace(index=0, status="available", route=route)], issues=[], external_requests=0)
+        issues = [DataIssue(code="offline_route_missing", message="路线未取得", leg_index=i)
+                  for i in range(len(request.legs))]
+        return SimpleNamespace(legs=[], issues=issues, external_requests=0)
+
+    add_logistics(ctx, plan, catalog, supply, {"budget_per_member": None, "walking_limit_minutes": None}, True)
+    assert modes_by_pair == [["walking"], ["walking", "transit", "driving"]]
+    cached, pending = plan.days[0].transfers
+    assert cached.selected_mode == "walking"
+    assert pending.requires_review and "时间预算已用完" in pending.options[0].note
+    assert any("时间预算已用完" in warning for warning in plan.warnings)
 
 
 def test_reading_legacy_plan_preserves_sightseeing_and_the_remaining_fare():

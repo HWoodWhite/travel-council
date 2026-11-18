@@ -27,19 +27,28 @@ class MapUsage:
         if any(v <= 0 for pair in self.limits.values() for v in pair):
             raise ValueError("地图预算须为正整数")
 
+    def _next_slot_and_remaining(self, connection, family, now):
+        row = connection.execute("SELECT reserved_at FROM map_rate_slot WHERE scope='amap'").fetchone()
+        slot = max(now, row[0] + self.interval if row else now)
+        local = datetime.fromtimestamp(slot, ZoneInfo("Asia/Shanghai"))
+        day_start = local.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+        month_start = local.replace(day=1, hour=0, minute=0, second=0, microsecond=0).timestamp()
+        counts = [connection.execute("SELECT count(*) FROM map_usage WHERE family=? AND reserved_at>=?", (family, start)).fetchone()[0]
+                  for start in (day_start, month_start)]
+        remaining = min(limit - used for limit, used in zip(self.limits[family], counts))
+        return slot, max(0, remaining)
+
+    def remaining(self, family):
+        """Snapshot for planning only. Each attempt still has to reserve its slot."""
+        with self.repository.lock:
+            return self._next_slot_and_remaining(self.repository.connection, family, self.clock())[1]
+
     def reserve(self, endpoint):
         family = "search" if "place/" in endpoint or "assistant/" in endpoint else "lbs"
         now = self.clock()
         with self.repository.write_transaction() as connection:
-            row = connection.execute("SELECT reserved_at FROM map_rate_slot WHERE scope='amap'").fetchone()
-            slot = max(now, row[0] + self.interval if row else now)
-            local = datetime.fromtimestamp(slot, ZoneInfo("Asia/Shanghai"))
-            day_start = local.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
-            month_start = local.replace(day=1, hour=0, minute=0, second=0, microsecond=0).timestamp()
-            daily, monthly = self.limits[family]
-            counts = [connection.execute("SELECT count(*) FROM map_usage WHERE family=? AND reserved_at>=?", (family, start)).fetchone()[0]
-                      for start in (day_start, month_start)]
-            if counts[0] >= daily or counts[1] >= monthly:
+            slot, remaining = self._next_slot_and_remaining(connection, family, now)
+            if not remaining:
                 raise MapUsageLimit("项目地图调用预算已用完，请查看用量或明日再试；没有购买或充值")
             token = str(uuid4())
             connection.execute("INSERT INTO map_usage VALUES (?,?,?,?,?)", (token, family, endpoint, slot, "reserved"))

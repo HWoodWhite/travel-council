@@ -317,8 +317,8 @@ class PlanningDataService:
         return self.maps.cached_route(origin, destination, mode=leg.mode,
                                       service_date=(leg.service_date or default_date).isoformat(), departure_time=leg.departure_time)
 
-    def prepare_for_run(self, trip_id, run_id, request):
-        """B internal port. Requires C-created frozen task; repeat returns original evidence."""
+    def prepare_for_run(self, trip_id, run_id, request, *, current_attempts_only=False):
+        """Return frozen evidence, optionally reporting only attempts made by this call."""
         import json
         request = PlanningDataRequest.model_validate(request.model_dump() if isinstance(request, PlanningDataRequest) else request)
         with self.repository.lock:
@@ -335,8 +335,13 @@ class PlanningDataService:
         if any(not start <= (leg.service_date or request.visit_date) <= end for leg in request.legs):
             raise ValueError("交通日期超出冻结旅行范围")
         digest = self._request_hash(request)
-        old = self.data.find_bundle(trip_id, run_id, digest)
-        if old:
-            return PlanningDataBundle.model_validate(old)
-        bundle = self.prepare(request)
-        return PlanningDataBundle.model_validate(self.data.save_bundle(trip_id, run_id, digest, bundle.model_dump(mode="json")))
+        stored = self.data.find_bundle(trip_id, run_id, digest)
+        attempts = 0
+        if stored is None:
+            bundle = self.prepare(request)
+            attempts = bundle.external_requests
+            stored = self.data.save_bundle(trip_id, run_id, digest, bundle.model_dump(mode="json"))
+        evidence = PlanningDataBundle.model_validate(stored)
+        if current_attempts_only:
+            return evidence.model_copy(update={"external_requests": attempts})
+        return evidence

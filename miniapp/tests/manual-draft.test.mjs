@@ -37,6 +37,50 @@ test('warning summaries retain all distinct details without changing confirmatio
   assert.deepEqual(warnings, before)
   assert.deepEqual(sut.groupPlanWarnings(['', '  ']), [])
 })
+
+function warningPanel(t, initialSelection = null) {
+  const scope = sut.effectScope()
+  t.after(() => scope.stop())
+  const plan = sut.ref({ version: 1, warnings: ['门票待核实', '营业时间待核实'] })
+  const tripId = sut.ref('t1'), userId = sut.ref('m1'), selectedVersion = sut.ref(initialSelection)
+  const panel = scope.run(() => sut.usePlanWarnings(plan, tripId, userId, selectedVersion))
+  return { plan, tripId, userId, selectedVersion, ...panel }
+}
+
+for (const selection of [null, 1]) {
+  test(`${selection === null ? 'current' : 'historical'} warning expansion survives refresh and removes vanished groups`, (t) => {
+    const h = warningPanel(t, selection)
+    h.toggleWarningGroup('cost')
+    h.toggleWarningGroup('opening')
+    const original = h.plan.value
+    h.plan.value = { ...original, warnings: [...original.warnings] }
+    assert.deepEqual(h.expandedWarningGroups.value, ['cost', 'opening'])
+
+    h.toggleWarningGroup('opening')
+    h.plan.value = null // A temporary failed read is followed by a successful refresh.
+    h.plan.value = original
+    assert.deepEqual(h.expandedWarningGroups.value, ['cost'])
+
+    h.plan.value = { ...original, warnings: ['营业时间待核实', '交通路线待核实'] }
+    assert.deepEqual(h.expandedWarningGroups.value, [])
+    h.plan.value = original
+    assert.deepEqual(h.expandedWarningGroups.value, [])
+  })
+}
+
+test('warning expansion resets for a new published version or a different view', (t) => {
+  const h = warningPanel(t)
+  h.toggleWarningGroup('cost')
+  h.plan.value = { ...h.plan.value, version: 2 }
+  assert.deepEqual(h.expandedWarningGroups.value, [])
+
+  for (const [context, value] of [[h.selectedVersion, 1], [h.tripId, 't2'], [h.userId, 'm2']]) {
+    h.toggleWarningGroup('cost')
+    context.value = value
+    assert.deepEqual(h.expandedWarningGroups.value, [])
+  }
+})
+
 const node = (id = 'a', extra = {}) => ({ id, poi_id: 'poi-original', type: 'poi', city: '广州', title: id,
   start_time: '10:00', end_time: '11:00', estimated_cost: 10, description: 'original',
   inspirations: [{ platform: 'other', title: '来源', source_url: 'https://example.com' }], ...extra })

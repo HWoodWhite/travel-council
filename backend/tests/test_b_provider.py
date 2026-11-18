@@ -61,7 +61,7 @@ class FakeDataService:
     def prepare(self, request):
         return self.result
 
-    def prepare_for_run(self, trip_id, run_id, request):
+    def prepare_for_run(self, trip_id, run_id, request, *, current_attempts_only=False):
         return self.result
 
 

@@ -175,10 +175,10 @@ import { canEditConfirmedPlan, getPlanStage } from '../../services/planning-stat
 import { useFeedback } from '../../composables/useFeedback'
 import { useRevisionRun } from '../../composables/useRevisionRun'
 import { usePlanConfirmation } from '../../composables/usePlanConfirmation'
+import { usePlanWarnings } from '../../composables/usePlanWarnings'
 import { validateVersionOverview, getSelectedVersionEntry, getConfirmationSummary } from '../../services/plan-history'
 import type { Plan, TravelMode } from '../../types/plan'
 import { isUnverifiedLocation, nodeCostText } from '../../services/plan-cost'
-import { groupPlanWarnings } from '../../services/plan-warnings'
 import type { Trip } from '../../types/trip'
 import type { FeedbackDecision } from '../../types/feedback'
 import type { ConfirmationPreview, RunRequest, VersionOverview } from '../../types/business'
@@ -186,14 +186,6 @@ import type { ConfirmationPreview, RunRequest, VersionOverview } from '../../typ
 const travelModeLabels: Record<TravelMode, string> = { walking: '步行', transit: '公交地铁', driving: '驾车（打车参考）' }
 
 const activePlan = ref<Plan | null>(null)
-const warningGroups = computed(() => groupPlanWarnings(activePlan.value?.warnings ?? []))
-const expandedWarningGroups = ref<string[]>([])
-function toggleWarningGroup(id: string) {
-  expandedWarningGroups.value = expandedWarningGroups.value.includes(id)
-    ? expandedWarningGroups.value.filter(value => value !== id)
-    : [...expandedWarningGroups.value, id]
-}
-watch(() => activePlan.value, () => { expandedWarningGroups.value = [] })
 const currentPlan = ref<Plan | null>(null)
 const currentManualRevision = ref(0)
 const versionOverview = ref<VersionOverview | null>(null)
@@ -205,6 +197,7 @@ const error = ref('')
 const tripId = ref('')
 const trip = ref<Trip | null>(null)
 const currentUserId = ref('')
+const { warningGroups, expandedWarningGroups, toggleWarningGroup } = usePlanWarnings(activePlan, tripId, currentUserId, selectedVersion)
 const manualRevision = ref(0)
 const pageAction = ref('')
 const actionMessage = ref('')
