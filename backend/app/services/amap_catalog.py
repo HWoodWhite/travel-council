@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
+from ..provider_settings import AMAP_BASE_URL
 from ..schemas.catalog import Evidence, Poi, Route, RouteOption, TravelSegment
 
 SEARCH_DOC = "https://lbs.amap.com/api/webservice/guide/api-advanced/search"
@@ -71,7 +72,7 @@ class AmapCatalogClient:
         try:
             timeout = httpx.Timeout(3, connect=2) if quick else httpx.Timeout(10, connect=5)
             with httpx.Client(timeout=timeout, transport=self._transport) as client:
-                response = client.get("https://restapi.amap.com/" + version + "/" + path,
+                response = client.get(f"{AMAP_BASE_URL}/{version}/{path}",
                                       params={**params, "key": self._key, "output": "JSON"})
                 response.raise_for_status()
                 data = response.json()

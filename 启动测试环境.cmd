@@ -13,6 +13,6 @@ if not exist "%TEST_PYTHON%" (
 set "TEST_EXIT=%ERRORLEVEL%"
 :finish
 echo.
-if /i not "%~1"=="--no-pause" pause
+if not "%TEST_EXIT%"=="0" if not "%TEST_EXIT%"=="130" if /i not "%~1"=="--no-pause" pause
 popd
 exit /b %TEST_EXIT%

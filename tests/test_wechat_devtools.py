@@ -37,6 +37,33 @@ class CliDiscoveryTests(unittest.TestCase):
             self.assertNotIn(secret, output)
 
 
+class CliOutputTests(unittest.TestCase):
+    def test_reconnect_notice_requires_the_requested_command_to_succeed(self):
+        reconnect = "× IDE may already started at port 38264, trying to connect"
+        cases = (
+            (("open",), 0, [reconnect, "√ IDE server started successfully", "√ open"], True),
+            (("close",), 0, [reconnect, "√ close"], True),
+            (("cache", "--clean", "compile"), 0, [reconnect, "√ cleancache"], True),
+            (("open",), 0, [reconnect, "√ IDE server started successfully"], False),
+            (("open",), 0, [reconnect, "√ close"], False),
+            (("open",), 1, [reconnect, "√ open"], False),
+            (("open",), 0, [reconnect, "× permission denied", "√ open"], False),
+            (("open",), 0, [reconnect, '{"success": false}', "√ open"], False),
+            (("open",), 0, [reconnect + " (failed)", "√ open"], False),
+        )
+        with tempfile.TemporaryDirectory(prefix="travel-cli-output-") as directory:
+            project = Path(directory)
+            for command, status, lines, succeeds in cases:
+                result = subprocess.CompletedProcess([], status, "\r\n".join(lines).encode("utf-8"))
+                with self.subTest(command=command, status=status, lines=lines), \
+                        patch.object(wd.subprocess, "run", return_value=result):
+                    if succeeds:
+                        self.assertTrue(wd._run_cli(Path("cli.bat"), project, command, project / "cli.log"))
+                    else:
+                        with self.assertRaises(wd.WeChatDevToolsError):
+                            wd._run_cli(Path("cli.bat"), project, command, project / "cli.log")
+
+
 @unittest.skipUnless(os.name == "nt", "Windows cmd quoting and classic batch behavior")
 class WindowsBatchTests(unittest.TestCase):
     def setUp(self):

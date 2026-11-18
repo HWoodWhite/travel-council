@@ -11,8 +11,9 @@ from typing import Any
 
 import httpx
 
-DEFAULT_BASE_URL = "https://api.deepseek.com"
-DEFAULT_MODEL = "deepseek-flash"
+from ..provider_settings import DEEPSEEK_BASE_URL, deepseek_model
+
+
 DEFAULT_TIMEOUT_SECONDS = 45.0
 
 
@@ -26,10 +27,10 @@ class DeepSeekClient:
     def __init__(self, api_key: str | None = None, model: str | None = None,
                  timeout: float | None = None, base_url: str | None = None):
         self.api_key = (api_key if api_key is not None else os.getenv("DEEPSEEK_API_KEY", "")).strip()
-        self.model = (model or os.getenv("DEEPSEEK_MODEL") or DEFAULT_MODEL).strip()
+        self.model = deepseek_model(model)
         self.timeout = float(timeout if timeout is not None
                              else os.getenv("B_LLM_TIMEOUT_SECONDS") or DEFAULT_TIMEOUT_SECONDS)
-        self.base_url = (base_url or os.getenv("DEEPSEEK_BASE_URL") or DEFAULT_BASE_URL).rstrip("/")
+        self.base_url = (base_url or os.getenv("DEEPSEEK_BASE_URL") or DEEPSEEK_BASE_URL).rstrip("/")
 
     def chat_json(self, system: str, user: str) -> dict[str, Any]:
         if not self.api_key:

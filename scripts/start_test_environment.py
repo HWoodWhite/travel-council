@@ -1,25 +1,28 @@
 """Windows local simulator launcher. Never pulls code or touches the normal DB."""
 from __future__ import annotations
 
-import json
-import hashlib
-import os
+from contextlib import contextmanager, suppress
 import ctypes
+from datetime import datetime, timezone
+from getpass import GetPassWarning, getpass
+import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 import time
-from datetime import datetime, timezone
 from urllib.request import ProxyHandler, build_opener
+from warnings import catch_warnings, simplefilter
 
+from check_test_api_keys import CHECK_MESSAGES
+from run_test_backend import PORT
 from wechat_devtools import find_cli, open_latest, windows_batch_command
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCAL = ROOT / '.local-test'
 DATABASE = LOCAL / 'travel_council.db'
 STATE = LOCAL / 'backend-state.json'
-PORT = 8000
 URL = f'http://127.0.0.1:{PORT}'
 HIDDEN = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 
@@ -136,13 +139,16 @@ def is_managed_listener(listener: int, state: dict, query=process_info,
         if not parent or parent['Created'] != state['created']:
             return False
         arguments = split_windows_command_line(parent.get('CommandLine') or '')
-        if arguments[1:4] != ['-m', 'uvicorn', 'app.main:app']:
-            return False
-        if '--app-dir' not in arguments:
-            return False
-        app_dir = arguments.index('--app-dir') + 1
-        if app_dir >= len(arguments) or normalized(arguments[app_dir]) != normalized(root / 'backend'):
-            return False
+        if state.get('session'):
+            if len(arguments) != 2 or normalized(arguments[1]) != normalized(root / 'scripts/run_test_backend.py'):
+                return False
+        else:
+            # Recognize the previous launcher's detached backend for the upgrade.
+            if arguments[1:4] != ['-m', 'uvicorn', 'app.main:app'] or '--app-dir' not in arguments:
+                return False
+            app_dir = arguments.index('--app-dir') + 1
+            if app_dir >= len(arguments) or normalized(arguments[app_dir]) != normalized(root / 'backend'):
+                return False
         seen = set()
         current = int(listener)
         for _ in range(12):
@@ -184,34 +190,67 @@ def existing_backend() -> bool:
     return True
 
 
-def backend_environment(settings: dict | None = None) -> dict[str, str]:
-    online = (settings or {}).get('online_places') is True
-    map_key = os.environ.get('AMAP_WEB_SERVICE_KEY', '').strip() if online else ''
-    if online and not map_key:
-        from dotenv import dotenv_values
-        map_key = str(dotenv_values(ROOT / 'backend/.env').get('AMAP_WEB_SERVICE_KEY') or '').strip()
+def read_credentials() -> tuple[str, str]:
+    if not sys.stdin.isatty():
+        raise LaunchError('请在 CMD 窗口中启动，以便隐藏输入 API Key。')
+
+    try:
+        with catch_warnings():
+            simplefilter('error', GetPassWarning)
+            deepseek_key = getpass('DeepSeek API Key（回车跳过，使用本地规划器）：').strip()
+            amap_key = getpass('高德 Web 服务 API Key（回车跳过在线地图）：').strip()
+    except GetPassWarning:
+        raise LaunchError('当前终端无法隐藏输入，请在 CMD 窗口中重新启动。') from None
+    if any(not 33 <= ord(character) <= 126 for key in (deepseek_key, amap_key) for character in key):
+        raise LaunchError('API Key 含空格或无效字符，请重新启动并粘贴完整的 Key。')
+    return deepseek_key, amap_key
+
+
+def backend_environment() -> dict[str, str]:
     return dict(os.environ, PYTHONUTF8='1', PYTHONIOENCODING='utf-8',
                 PYTHONDONTWRITEBYTECODE='1', PYTHONPATH=str(ROOT / 'backend'),
                 TRAVEL_COUNCIL_DB_PATH=str(DATABASE), AUTH_DEV_MODE='1',
                 PLANNING_PROVIDER='b', B_PLANNER_BACKEND='deterministic',
-                DEEPSEEK_API_KEY='', AMAP_WEB_SERVICE_KEY=map_key, WECHAT_APP_SECRET='',
-                B_PLANNER_ALLOW_ONLINE='1' if online and map_key else '0')
+                DEEPSEEK_API_KEY='', AMAP_WEB_SERVICE_KEY='', WECHAT_APP_SECRET='',
+                DEEPSEEK_BASE_URL='', B_PLANNER_ALLOW_ONLINE='0')
 
 
-def backend_fingerprint(env: dict[str, str]) -> str:
-    digest = hashlib.sha256()
-    files = sorted((ROOT / 'backend/app').rglob('*.py'))
-    files += [ROOT / 'backend/requirements.txt', ROOT / 'backend/.env', ROOT / 'scripts/start_test_environment.py']
-    for path in files:
-        if path.is_file():
-            digest.update(str(path.relative_to(ROOT)).encode('utf-8'))
-            digest.update(path.read_bytes())
-    keys = {'AUTH_DEV_MODE', 'PLANNING_PROVIDER', 'B_PLANNER_BACKEND', 'B_PLANNER_ALLOW_ONLINE'}
-    keys.update(key for key in env if key.startswith('AMAP_'))
-    for key in sorted(keys):
-        digest.update(key.encode('ascii'))
-        digest.update(env.get(key, '').encode('utf-8'))
-    return digest.hexdigest()
+def encode_credentials(credentials: tuple[str, str]) -> bytes:
+    return json.dumps(credentials).encode('ascii') + b'\n'
+
+
+def verify_api_keys(python: Path, env: dict[str, str], credentials: tuple[str, str]) -> None:
+    if not any(credentials):
+        return
+    timeout_message = 'API Key 校验超时，请检查网络后重新启动。'
+    try:
+        # Keep the probe attached to this console so closing it also ends the probe.
+        result = subprocess.run([str(python), str(ROOT / 'scripts/check_test_api_keys.py')], cwd=ROOT, env=env,
+                                input=encode_credentials(credentials), stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, timeout=30)
+    except subprocess.TimeoutExpired:
+        raise LaunchError(timeout_message) from None
+    if result.returncode == 2:
+        raise LaunchError(timeout_message)
+
+    try:
+        outcomes = json.loads(result.stdout)
+    except ValueError:
+        outcomes = None
+    if result.returncode or not isinstance(outcomes, list) or len(outcomes) != len(credentials):
+        raise LaunchError('API Key 校验未完成，请检查网络和后端依赖后重新启动。')
+
+    failures = []
+    for provider, key, outcome in zip(('DeepSeek', '高德地点查询'), credentials, outcomes):
+        if not key:
+            continue
+        reason = CHECK_MESSAGES.get(outcome) if isinstance(outcome, str) else None
+        if outcome == 'ok':
+            print(f'{provider} {reason}。', flush=True)
+        else:
+            failures.append(f'{provider}：{reason or "未返回可确认的校验结果"}')
+    if failures:
+        raise LaunchError('；'.join(failures) + '。')
 
 
 def stop_managed_backend(state: dict) -> None:
@@ -222,22 +261,12 @@ def stop_managed_backend(state: dict) -> None:
                             capture_output=True, creationflags=HIDDEN, timeout=15)
     if result.returncode:
         raise LaunchError('未能重启本项目旧后端，请检查权限后重新运行入口。')
-    for _ in range(100):
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
         if not listener_pids():
             return
         time.sleep(.1)
     raise LaunchError('旧后端端口尚未释放，请稍后重新运行入口。')
-
-
-def refresh_backend_if_needed(env: dict[str, str]) -> bool:
-    if not existing_backend():
-        return False
-    state = read_json(STATE)
-    if state.get('fingerprint') == backend_fingerprint(env):
-        return True
-    print('后端代码或配置已更新，重启本项目后端；已有测试数据会保留。', flush=True)
-    stop_managed_backend(state)
-    return False
 
 
 def run_logged(arguments: list[str], log_path: Path, cwd: Path,
@@ -262,38 +291,41 @@ def initialize_database(python: Path, env: dict[str, str]) -> None:
     write_json(marker, {'database': str(DATABASE), 'initialized_at': datetime.now(timezone.utc).isoformat()})
 
 
-def start_backend(python: Path, env: dict[str, str]) -> None:
-    # Recheck immediately before binding. A competing process is never killed.
+@contextmanager
+def start_backend(python: Path, env: dict[str, str], credentials: tuple[str, str]):
     if listener_pids():
         raise LaunchError('构建期间8000端口被占用；请重新启动以检查归属。未停止任何服务。')
     with (LOCAL / 'backend.log').open('a', encoding='utf-8') as log:
-        process = subprocess.Popen([str(python), '-m', 'uvicorn', 'app.main:app',
-                                    '--app-dir', str(ROOT / 'backend'),
-                                    '--host', '127.0.0.1', '--port', str(PORT)],
-                                   cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT,
-                                   creationflags=HIDDEN)
-    identity = process_info(process.pid)
-    if not identity:
-        raise LaunchError(f'后端未启动成功，请查看 {LOCAL / "backend.log"}。')
-    state = {'root': str(ROOT), 'database': str(DATABASE), 'pid': process.pid,
-             'created': identity['Created'], 'url': URL, 'provider': 'b-deterministic',
-             'fingerprint': backend_fingerprint(env)}
-    write_json(STATE, state)
-    for _ in range(100):
-        if process.poll() is not None:
-            break
-        if healthy():
-            pids = listener_pids()
-            if pids and all(is_managed_listener(pid, state) for pid in pids):
-                return
-        time.sleep(.2)
-    # Stop only the process tree just created by this invocation, never another listener.
-    if process.poll() is None:
-        current = process_info(process.pid)
-        if current and current['Created'] == state['created']:
+        process = subprocess.Popen([str(python), str(ROOT / 'scripts/run_test_backend.py')],
+                                   cwd=ROOT, env=env, stdin=subprocess.PIPE, stdout=log,
+                                   stderr=subprocess.STDOUT, creationflags=HIDDEN)
+    try:
+        # The anonymous pipe supplies credentials and signals the end of the CMD session.
+        process.stdin.write(encode_credentials(credentials))
+        process.stdin.flush()
+        identity = process_info(process.pid)
+        if not identity:
+            raise LaunchError(f'后端未启动成功，请查看 {LOCAL / "backend.log"}。')
+        state = {'root': str(ROOT), 'database': str(DATABASE), 'pid': process.pid,
+                 'created': identity['Created'], 'session': True}
+        deadline = time.monotonic() + 30
+        while process.poll() is None and time.monotonic() < deadline:
+            if healthy():
+                pids = listener_pids()
+                if pids and all(is_managed_listener(pid, state) for pid in pids):
+                    yield process
+                    return
+            time.sleep(.2)
+        raise LaunchError(f'后端启动或归属检查未通过，请查看 {LOCAL / "backend.log"}。')
+    finally:
+        with suppress(BrokenPipeError):
+            process.stdin.close()
+        try:
+            process.wait(timeout=12)
+        except subprocess.TimeoutExpired:
             subprocess.run(['taskkill.exe', '/PID', str(process.pid), '/T', '/F'],
                            capture_output=True, creationflags=HIDDEN, timeout=15)
-    raise LaunchError(f'后端启动或归属检查未通过，请查看 {LOCAL / "backend.log"}。')
+            process.wait(timeout=5)
 
 
 def preflight(settings: dict) -> tuple[Path, str, Path]:
@@ -309,7 +341,7 @@ def preflight(settings: dict) -> tuple[Path, str, Path]:
         raise LaunchError(f'需要 Node.js 18+，当前为 {version}。')
     if not (ROOT / 'miniapp/node_modules/.bin/uni.cmd').is_file():
         raise LaunchError('前端依赖尚未安装，请在 miniapp 目录运行 npm ci。')
-    result = subprocess.run([str(python), '-c', 'import fastapi, uvicorn, dotenv'],
+    result = subprocess.run([str(python), '-c', 'import fastapi, uvicorn, dotenv, httpx'],
                             capture_output=True, creationflags=HIDDEN)
     if result.returncode:
         raise LaunchError('后端依赖不完整，请运行 backend\\.venv\\Scripts\\python.exe -m pip install -r backend/requirements.txt。')
@@ -322,37 +354,41 @@ def launch() -> None:
     LOCAL.mkdir(exist_ok=True)
     with StartupLock(LOCAL / 'startup.lock'):
         print('智游plan：一键启动本地测试环境', flush=True)
-        print('1/4 检查工具与服务端口……', flush=True)
+        print('1/5 检查工具与服务端口……', flush=True)
         settings = read_json(LOCAL / 'settings.json')
         python, npm, cli = preflight(settings)
-        backend_env = backend_environment(settings)
-        if settings.get('online_places') is True and backend_env['B_PLANNER_ALLOW_ONLINE'] != '1':
-            print('未配置地图服务 Key，本次使用离线草稿；地点等未知资料会标注待核实。', flush=True)
         existing_backend()  # Refuse unknown listeners before doing any build work.
-        print('2/4 构建当前本地代码（不拉取远端，不切换分支）……', flush=True)
+        credentials = read_credentials()
+        backend_env = backend_environment()
+        print('2/5 校验已输入的 API Key……' if any(credentials) else '2/5 使用离线模式。', flush=True)
+        verify_api_keys(python, backend_env, credentials)
+        print('3/5 构建当前本地代码……', flush=True)
         # Process variables override machine-specific .env addresses in Vite.
         env = dict(os.environ, VITE_API_BASE_URL=URL, NODE_ENV='production',
+                   DEEPSEEK_API_KEY='', AMAP_WEB_SERVICE_KEY='',
                    UNI_OUTPUT_DIR=str(ROOT / 'miniapp/dist/build/mp-weixin'))
         run_logged([npm, 'run', 'build:mp-weixin'], LOCAL / 'build.log', ROOT / 'miniapp', env)
         project = ROOT / 'miniapp/dist/build/mp-weixin'
         if not all((project / name).is_file() for name in ('app.json', 'project.config.json')):
             raise LaunchError(f'构建产物不完整，请查看 {LOCAL / "build.log"}。')
-        reuse = refresh_backend_if_needed(backend_env)
-        print('3/4 ' + ('复用本项目已运行的测试后端……' if reuse else '启动本项目测试后端……'), flush=True)
-        if not reuse:
-            initialize_database(python, backend_env)
-            start_backend(python, backend_env)
-        elif not existing_backend():
-            raise LaunchError('原后端在构建期间停止，请再次启动。')
-        print('4/4 在微信开发者工具中打开最新构建……', flush=True)
-        open_latest(project, cli, LOCAL / 'wechat.log')
-        print('\n启动完成。请在新打开的小程序窗口测试。', flush=True)
-        print('后端地址：' + URL, flush=True)
-        print('测试数据保存在：' + str(DATABASE), flush=True)
-        print(('已启用按需在线地点查询；未知资料仍保留待核实提示。' if backend_env['B_PLANNER_ALLOW_ONLINE'] == '1'
-               else '当前为本地离线流程测试；缺少资料的必去地点会保留为待核实安排。'), flush=True)
-        print('关闭本启动窗口不会停止后端。', flush=True)
-        print('下次再次双击本入口即可重建最新版并复用运行中的服务。', flush=True)
+        if existing_backend():
+            stop_managed_backend(read_json(STATE))
+        STATE.unlink(missing_ok=True)
+        print('4/5 启动本次测试后端……', flush=True)
+        initialize_database(python, backend_env)
+        with start_backend(python, backend_env, credentials) as backend:
+            print('5/5 在微信开发者工具中打开最新构建……', flush=True)
+            open_latest(project, cli, LOCAL / 'wechat.log')
+            if backend.poll() is not None:
+                raise LaunchError(f'测试后端已退出，请查看 {LOCAL / "backend.log"}。')
+            print('\n启动完成。请在新打开的小程序窗口测试。', flush=True)
+            print('后端地址：' + URL, flush=True)
+            print('测试数据保存在：' + str(DATABASE), flush=True)
+            print('规划器：' + ('DeepSeek（验证通过）' if credentials[0] else '本地确定性规划器'), flush=True)
+            print('高德地图：' + ('地点查询验证通过，按需在线查询' if credentials[1] else '离线'), flush=True)
+            del credentials
+            input('测试时请保持此窗口打开。按回车结束本次测试并停止后端。\n')
+        print('本次测试后端已停止。', flush=True)
 
 
 def main() -> int:
@@ -361,6 +397,9 @@ def main() -> int:
     try:
         launch()
         return 0
+    except (KeyboardInterrupt, EOFError):
+        print('\n测试会话已结束。', flush=True)
+        return 130
     except (LaunchError, RuntimeError, OSError, ValueError, subprocess.SubprocessError) as error:
         print('\n启动未完成：' + str(error), flush=True)
         print('帮助：' + str(ROOT / 'docs/WINDOWS_TEST_START.md'), flush=True)

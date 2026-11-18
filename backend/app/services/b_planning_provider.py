@@ -507,8 +507,7 @@ class BPlanningProvider:
         return PlanningDataRequest(
             visit_date=date.fromisoformat(context.trip.start_date),
             places=places[:10],
-            # Explicit opt-in; the local launcher clears map credentials and
-            # therefore always remains offline. Existing A quotas/cache apply.
+            # Online lookups use the existing provider quotas and cache.
             allow_online=allow_online,
             max_requests=12,
         )

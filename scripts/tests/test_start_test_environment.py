@@ -1,4 +1,4 @@
-"""Backend ownership and data-preservation checks for the Windows launcher.
+"""Backend lifecycle, credential handling, and data checks for the Windows launcher.
 
 All process/network/build operations are mocked. Files are temporary fixtures;
 these tests never start, stop, or inspect an actual backend or database.
@@ -16,6 +16,9 @@ import tempfile
 import types
 import unittest
 from unittest import mock
+import warnings
+
+import httpx
 
 
 SCRIPTS = Path(__file__).resolve().parents[1]
@@ -31,6 +34,8 @@ sys.path.insert(0, str(SCRIPTS))
 try:
     with helper_context:
         SPEC.loader.exec_module(launcher)
+        import check_test_api_keys as api_probe
+        import run_test_backend as backend_runner
 finally:
     sys.path.remove(str(SCRIPTS))
 
@@ -256,7 +261,8 @@ class BackendEnvironmentTests(TemporaryLauncherCase):
     def test_process_settings_override_external_secrets_and_preserve_the_parent_environment(self):
         inherited = {
             'AUTH_DEV_MODE': '0', 'PLANNING_PROVIDER': 'mock',
-            'B_PLANNER_BACKEND': 'deepseek', 'TRAVEL_COUNCIL_DB_PATH': 'unrelated.db',
+            'B_PLANNER_BACKEND': 'deepseek', 'B_PLANNER_ALLOW_ONLINE': '1',
+            'TRAVEL_COUNCIL_DB_PATH': 'unrelated.db',
             'DEEPSEEK_API_KEY': 'never-print-model-secret',
             'AMAP_WEB_SERVICE_KEY': 'never-print-map-secret',
             'WECHAT_APP_SECRET': 'never-print-wechat-secret',
@@ -269,12 +275,197 @@ class BackendEnvironmentTests(TemporaryLauncherCase):
         self.assertEqual(env['AUTH_DEV_MODE'], '1')
         self.assertEqual(env['PLANNING_PROVIDER'], 'b')
         self.assertEqual(env['B_PLANNER_BACKEND'], 'deterministic')
+        self.assertEqual(env['B_PLANNER_ALLOW_ONLINE'], '0')
         self.assertEqual(env['TRAVEL_COUNCIL_DB_PATH'], str(self.database))
         self.assertEqual(env['PYTHONPATH'], str(self.root / 'backend'))
         for key in ('DEEPSEEK_API_KEY', 'AMAP_WEB_SERVICE_KEY', 'WECHAT_APP_SECRET'):
             self.assertEqual(env[key], '')
             self.assertNotIn(inherited[key], output.getvalue())
         self.assertEqual(env['PATH'], 'inherited-path')
+
+    def test_backend_environment_does_not_inject_credentials_from_dotenv(self):
+        dotenv = self.root / 'backend/.env'
+        dotenv.parent.mkdir()
+        dotenv.write_text('DEEPSEEK_API_KEY=dotenv-model-fixture\n'
+                          'AMAP_WEB_SERVICE_KEY=dotenv-map-fixture\n'
+                          'B_PLANNER_ALLOW_ONLINE=1\n', encoding='utf-8')
+        env = launcher.backend_environment()
+        self.assertEqual(env['DEEPSEEK_API_KEY'], '')
+        self.assertEqual(env['AMAP_WEB_SERVICE_KEY'], '')
+        self.assertEqual(env['B_PLANNER_ALLOW_ONLINE'], '0')
+
+
+class CredentialInputTests(unittest.TestCase):
+    def test_both_keys_are_read_without_echo_and_whitespace_is_stripped(self):
+        with mock.patch.object(sys, 'stdin', isatty=lambda: True), \
+                mock.patch.object(launcher, 'getpass', side_effect=['  sample-model  ', ' sample-map ']) as prompt:
+            self.assertEqual(launcher.read_credentials(), ('sample-model', 'sample-map'))
+        messages = [call.args[0] for call in prompt.call_args_list]
+        self.assertEqual(len(messages), 2)
+        self.assertIn('DeepSeek', messages[0])
+        self.assertIn('高德', messages[1])
+
+    def test_empty_keys_allow_an_offline_session(self):
+        with mock.patch.object(sys, 'stdin', isatty=lambda: True), \
+                mock.patch.object(launcher, 'getpass', side_effect=['', '   ']):
+            self.assertEqual(launcher.read_credentials(), ('', ''))
+
+    def test_non_interactive_input_does_not_prompt_or_echo(self):
+        with mock.patch.object(sys, 'stdin', isatty=lambda: False), \
+                mock.patch.object(launcher, 'getpass') as prompt:
+            with self.assertRaises(launcher.LaunchError):
+                launcher.read_credentials()
+        prompt.assert_not_called()
+
+    def test_getpass_cannot_fall_back_to_visible_input(self):
+        def fallback(*_):
+            warnings.warn('echo would be enabled', launcher.GetPassWarning)
+            self.fail('Input must stop before echo is enabled.')
+
+        with mock.patch.object(sys, 'stdin', isatty=lambda: True), \
+                mock.patch.object(launcher, 'getpass', side_effect=fallback):
+            with self.assertRaisesRegex(launcher.LaunchError, '无法隐藏输入'):
+                launcher.read_credentials()
+
+    def test_invalid_keys_fail_without_including_the_input_in_the_error(self):
+        for invalid in ('sample invalid', 'sample\x01key', 'sample钥匙'):
+            with self.subTest(invalid=invalid), mock.patch.object(sys, 'stdin', isatty=lambda: True), \
+                    mock.patch.object(launcher, 'getpass', side_effect=[invalid, '']):
+                with self.assertRaises(launcher.LaunchError) as raised:
+                    launcher.read_credentials()
+                self.assertNotIn(invalid, str(raised.exception))
+
+
+class ProviderProbeTests(unittest.TestCase):
+    deepseek_key = 'synthetic-deepseek-key'
+    amap_key = 'synthetic-amap-key'
+
+    def setUp(self):
+        backend = str(SCRIPTS.parent / 'backend')
+        paths = mock.patch.object(sys, 'path', [backend, *sys.path])
+        paths.start()
+        self.addCleanup(paths.stop)
+
+    def check_keys(self, handler, deepseek='', amap=''):
+        with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+            return api_probe.check_keys(client, (deepseek, amap))
+
+    def test_empty_keys_make_no_external_requests(self):
+        handler = mock.Mock(side_effect=AssertionError('Network request for a skipped provider'))
+        self.assertEqual(self.check_keys(handler), ['skipped', 'skipped'])
+        handler.assert_not_called()
+
+    def test_successful_checks_send_each_key_only_to_its_provider(self):
+        def reply(request):
+            if request.url.host == 'api.deepseek.com':
+                self.assertEqual(request.method, 'POST')
+                self.assertEqual(str(request.url), 'https://api.deepseek.com/chat/completions')
+                self.assertEqual(request.headers.get('authorization'), 'Bearer ' + self.deepseek_key)
+                self.assertNotIn(self.amap_key, str(request.headers))
+                self.assertNotIn(self.deepseek_key.encode('ascii'), request.content)
+                self.assertNotIn(self.amap_key.encode('ascii'), request.content)
+                self.assertEqual(json.loads(request.content)['model'], 'synthetic-configured-model')
+                return httpx.Response(200, json={'choices': [{'message': {'content': '{"ok":true}'}}]})
+            self.assertEqual(request.method, 'GET')
+            self.assertEqual(request.url.scheme, 'https')
+            self.assertEqual(request.url.host, 'restapi.amap.com')
+            self.assertEqual(request.url.path, '/v3/place/text')
+            self.assertEqual(request.url.params.get('key'), self.amap_key)
+            self.assertIsNone(request.headers.get('authorization'))
+            self.assertNotIn(self.deepseek_key, str(request.url))
+            return httpx.Response(200, json={'status': '1', 'infocode': '10000', 'pois': []})
+
+        handler = mock.Mock(side_effect=reply)
+        with mock.patch.dict(os.environ, {'DEEPSEEK_MODEL': 'synthetic-configured-model'}):
+            self.assertEqual(self.check_keys(handler, self.deepseek_key, self.amap_key), ['ok', 'ok'])
+        self.assertEqual(handler.call_count, 2)
+
+    def test_deepseek_http_failures_are_mapped_without_reading_provider_error_text(self):
+        for status, expected in ((401, 'auth'), (402, 'balance'), (429, 'rate_limit'), (503, 'unavailable')):
+            with self.subTest(status=status):
+                handler = mock.Mock(return_value=httpx.Response(status, json={'error': self.deepseek_key}))
+                self.assertEqual(self.check_keys(handler, deepseek=self.deepseek_key), [expected, 'skipped'])
+                handler.assert_called_once()
+
+    def test_amap_http_200_error_is_a_failed_check(self):
+        for infocode, expected in (('10001', 'auth'), ('10003', 'quota'), ('10014', 'rate_limit')):
+            with self.subTest(infocode=infocode):
+                handler = mock.Mock(return_value=httpx.Response(200, json={
+                    'status': '0', 'infocode': infocode, 'info': self.amap_key,
+                }))
+                self.assertEqual(self.check_keys(handler, amap=self.amap_key), ['skipped', expected])
+                handler.assert_called_once()
+
+    def test_timeout_network_failure_and_malformed_json_are_sanitized(self):
+        for error, expected in ((httpx.ReadTimeout(self.deepseek_key), 'timeout'),
+                                (httpx.ConnectError(self.deepseek_key), 'network')):
+            with self.subTest(expected=expected):
+                handler = mock.Mock(side_effect=error)
+                self.assertEqual(self.check_keys(handler, deepseek=self.deepseek_key, amap=self.amap_key),
+                                 [expected, expected])
+
+        handler = mock.Mock(return_value=httpx.Response(200, text='malformed provider response'))
+        self.assertEqual(self.check_keys(handler, deepseek=self.deepseek_key, amap=self.amap_key),
+                         ['invalid_response', 'invalid_response'])
+
+
+class ProviderPreflightTests(TemporaryLauncherCase):
+    def setUp(self):
+        super().setUp()
+        self.python = self.root / 'backend/.venv/Scripts/python.exe'
+        self.credentials = ('synthetic-deepseek-key', 'synthetic-amap-key')
+        self.env = {'DEEPSEEK_API_KEY': '', 'AMAP_WEB_SERVICE_KEY': ''}
+
+    def test_passes_keys_to_probe_only_through_stdin(self):
+        result = launcher.subprocess.CompletedProcess([], 0, b'["ok","ok"]\n', b'')
+        with redirect_stdout(io.StringIO()), mock.patch.object(launcher.subprocess, 'run', return_value=result) as run:
+            launcher.verify_api_keys(self.python, self.env, self.credentials)
+
+        run.assert_called_once()
+        args, kwargs = run.call_args
+        self.assertEqual(json.loads(kwargs['input']), list(self.credentials))
+        self.assertEqual(kwargs['env'], self.env)
+        for key in self.credentials:
+            self.assertNotIn(key, repr(args))
+            self.assertNotIn(key, repr(kwargs['env']))
+
+    def test_probe_failure_reports_provider_without_disclosing_output(self):
+        for status, stdout in ((0, b'["auth","permission"]'),
+                               (0, b'["ok","permission"]'),
+                               (0, b'["auth","ok"]'),
+                               (0, self.credentials[0].encode('ascii')),
+                               (0, json.dumps(list(self.credentials)).encode('ascii')),
+                               (1, self.credentials[1].encode('ascii'))):
+            result = launcher.subprocess.CompletedProcess([], status, stdout, b'private diagnostics')
+            with self.subTest(status=status, stdout=stdout), redirect_stdout(io.StringIO()), \
+                    mock.patch.object(launcher.subprocess, 'run', return_value=result), \
+                    self.assertRaises(launcher.LaunchError) as raised:
+                launcher.verify_api_keys(self.python, self.env, self.credentials)
+            message = str(raised.exception)
+            if b'"auth"' in stdout:
+                self.assertIn('DeepSeek', message)
+            if b'"permission"' in stdout:
+                self.assertIn('高德', message)
+            for key in (*self.credentials, 'private diagnostics'):
+                self.assertNotIn(key, message)
+
+    @unittest.skipUnless(os.name == 'nt', 'Uses the Windows launcher entry point')
+    def test_failed_verification_aborts_before_building_or_starting_services(self):
+        with redirect_stdout(io.StringIO()), \
+                mock.patch.object(launcher, 'preflight', return_value=(self.python, 'npm.cmd', self.root / 'cli.bat')), \
+                mock.patch.object(launcher, 'existing_backend', return_value=False), \
+                mock.patch.object(launcher, 'read_credentials', return_value=self.credentials), \
+                mock.patch.object(launcher, 'backend_environment', return_value=self.env), \
+                mock.patch.object(launcher, 'verify_api_keys', side_effect=launcher.LaunchError('probe failed')) as verify, \
+                mock.patch.object(launcher, 'run_logged') as build, \
+                mock.patch.object(launcher, 'initialize_database') as initialize, \
+                mock.patch.object(launcher, 'start_backend') as start, \
+                mock.patch.object(launcher, 'open_latest') as wechat:
+            with self.assertRaisesRegex(launcher.LaunchError, 'probe failed'):
+                launcher.launch()
+        verify.assert_called_once_with(self.python, self.env, self.credentials)
+        for step in (build, initialize, start, wechat):
+            step.assert_not_called()
 
 
 @unittest.skipUnless(os.name == 'nt', 'Uses the same Windows OS lock as the launcher')
@@ -290,83 +481,6 @@ class StartupLockTests(TemporaryLauncherCase):
         with launcher.StartupLock(path):
             pass
 
-
-class BackendUpdateTests(TemporaryLauncherCase):
-    def test_source_change_is_detected_but_user_database_is_not_a_code_change(self):
-        app = self.root / 'backend/app'
-        app.mkdir(parents=True)
-        source = app / 'main.py'
-        source.write_text('version = 1', encoding='utf-8')
-        before = launcher.backend_fingerprint({})
-        self.database.write_bytes(b'new user trip')
-        self.assertEqual(before, launcher.backend_fingerprint({}))
-        source.write_text('version = 2', encoding='utf-8')
-        self.assertNotEqual(before, launcher.backend_fingerprint({}))
-
-    def test_map_mode_and_key_changes_require_restart_without_saving_plaintext_key(self):
-        offline = launcher.backend_fingerprint({'B_PLANNER_ALLOW_ONLINE': '0'})
-        online = launcher.backend_fingerprint({'B_PLANNER_ALLOW_ONLINE': '1', 'AMAP_WEB_SERVICE_KEY': 'fixture-key'})
-        self.assertNotEqual(offline, online)
-        self.assertNotIn('fixture-key', online)
-
-    def test_map_limits_and_dotenv_changes_invalidate_the_running_configuration(self):
-        self.assertNotEqual(launcher.backend_fingerprint({'AMAP_SEARCH_DAILY_LIMIT': '20'}),
-                            launcher.backend_fingerprint({'AMAP_SEARCH_DAILY_LIMIT': '40'}))
-        dotenv = self.root / 'backend/.env'
-        dotenv.parent.mkdir(parents=True)
-        dotenv.write_text('AMAP_REQUEST_INTERVAL=0.4', encoding='utf-8')
-        before = launcher.backend_fingerprint({})
-        dotenv.write_text('AMAP_REQUEST_INTERVAL=1.0', encoding='utf-8')
-        self.assertNotEqual(before, launcher.backend_fingerprint({}))
-
-    def test_unchanged_managed_backend_is_reused(self):
-        state = {'fingerprint': launcher.backend_fingerprint({})}
-        with mock.patch.object(launcher, 'existing_backend', return_value=True), \
-                mock.patch.object(launcher, 'read_json', return_value=state), \
-                mock.patch.object(launcher, 'stop_managed_backend') as stop:
-            self.assertTrue(launcher.refresh_backend_if_needed({}))
-        stop.assert_not_called()
-
-    def test_legacy_or_changed_managed_backend_is_restarted(self):
-        for state in ({}, {'fingerprint': 'old-code'}):
-            with self.subTest(state=state), redirect_stdout(io.StringIO()), \
-                    mock.patch.object(launcher, 'existing_backend', return_value=True), \
-                    mock.patch.object(launcher, 'read_json', return_value=state), \
-                    mock.patch.object(launcher, 'stop_managed_backend') as stop:
-                self.assertFalse(launcher.refresh_backend_if_needed({}))
-                stop.assert_called_once_with(state)
-
-    def test_unknown_service_is_never_stopped_when_refreshing(self):
-        with mock.patch.object(launcher, 'existing_backend', side_effect=launcher.LaunchError('unknown listener')), \
-                mock.patch.object(launcher, 'stop_managed_backend') as stop:
-            with self.assertRaises(launcher.LaunchError):
-                launcher.refresh_backend_if_needed({})
-        stop.assert_not_called()
-
-    def test_changed_process_ownership_prevents_kill(self):
-        with mock.patch.object(launcher, 'listener_pids', return_value=[999]), \
-                mock.patch.object(launcher, 'is_managed_listener', return_value=False), \
-                mock.patch.object(launcher.subprocess, 'run') as run:
-            with self.assertRaises(launcher.LaunchError):
-                launcher.stop_managed_backend({'pid': 123})
-        run.assert_not_called()
-
-    def test_online_map_is_explicit_and_uses_local_key_without_model_access(self):
-        with mock.patch.dict(os.environ, {'AMAP_WEB_SERVICE_KEY': 'fixture-key', 'DEEPSEEK_API_KEY': 'fixture-model'}):
-            offline = launcher.backend_environment()
-            self.assertEqual(offline['B_PLANNER_ALLOW_ONLINE'], '0')
-            self.assertEqual(offline['AMAP_WEB_SERVICE_KEY'], '')
-            online = launcher.backend_environment({'online_places': True})
-            self.assertEqual(online['B_PLANNER_ALLOW_ONLINE'], '1')
-            self.assertEqual(online['AMAP_WEB_SERVICE_KEY'], 'fixture-key')
-            self.assertEqual(online['DEEPSEEK_API_KEY'], '')
-
-    def test_missing_map_key_keeps_launcher_offline(self):
-        with mock.patch.dict(os.environ, {'AMAP_WEB_SERVICE_KEY': ''}):
-            env = launcher.backend_environment({'online_places': True})
-        self.assertEqual(env['B_PLANNER_ALLOW_ONLINE'], '0')
-
-    @unittest.skipUnless(os.name == 'nt', 'Uses Windows OS locking')
     def test_exception_releases_the_os_lock(self):
         path = self.local / 'startup.lock'
         lock = launcher.StartupLock(path)
@@ -376,6 +490,97 @@ class BackendUpdateTests(TemporaryLauncherCase):
         self.assertTrue(lock.stream.closed)
         with launcher.StartupLock(path):
             pass
+
+
+class LegacyBackendStopTests(TemporaryLauncherCase):
+    def test_changed_process_ownership_prevents_kill(self):
+        with mock.patch.object(launcher, 'listener_pids', return_value=[999]), \
+                mock.patch.object(launcher, 'is_managed_listener', return_value=False), \
+                mock.patch.object(launcher.subprocess, 'run') as run:
+            with self.assertRaises(launcher.LaunchError):
+                launcher.stop_managed_backend({'pid': 123})
+        run.assert_not_called()
+
+
+class BackendSessionTests(TemporaryLauncherCase):
+    def setUp(self):
+        super().setUp()
+        self.python = self.root / 'backend/.venv/Scripts/python.exe'
+        self.credentials = ('sample-model-input', 'sample-map-input')
+        with mock.patch.dict(os.environ, {'PATH': 'fixture-path'}, clear=True):
+            self.env = launcher.backend_environment()
+        self.pipe = io.BytesIO()
+        self.process = mock.Mock(pid=123, stdin=mock.Mock(wraps=self.pipe))
+        self.process.poll.return_value = None
+        self.process.wait.side_effect = self.wait_for_exit
+        self.start_process = self.start_patch(mock.patch.object(launcher.subprocess, 'Popen', return_value=self.process))
+        self.start_patch(mock.patch.object(launcher, 'process_info', return_value={'Created': 'just-started'}))
+        self.start_patch(mock.patch.object(launcher, 'listener_pids', side_effect=[[], [123]]))
+        self.start_patch(mock.patch.object(launcher, 'is_managed_listener', return_value=True))
+        self.start_patch(mock.patch.object(launcher, 'healthy', return_value=True))
+        self.run = self.start_patch(mock.patch.object(launcher.subprocess, 'run'))
+
+    def start_patch(self, patcher):
+        self.addCleanup(patcher.stop)
+        return patcher.start()
+
+    def wait_for_exit(self, *args, **kwargs):
+        self.assertTrue(self.pipe.closed)
+        return 0
+
+    def test_credentials_use_only_the_session_pipe_and_backend_exits_with_session(self):
+        with launcher.start_backend(self.python, self.env, self.credentials):
+            self.assertFalse(self.pipe.closed)
+            payload = self.pipe.getvalue()
+            self.assertTrue(payload.endswith(b'\n'))
+            self.assertEqual(json.loads(payload), list(self.credentials))
+            self.process.stdin.flush.assert_called()
+            self.assertFalse(self.state_file.exists())
+        self.process.wait.assert_called_once()
+        self.run.assert_not_called()
+        self.assertFalse(self.state_file.exists())
+        log = (self.local / 'backend.log').read_text(encoding='utf-8')
+        for key in self.credentials:
+            self.assertNotIn(key, repr(self.start_process.call_args))
+            self.assertNotIn(key, log)
+        self.assertEqual(self.start_process.call_args.kwargs['stdin'], launcher.subprocess.PIPE)
+
+    def test_testing_error_still_closes_the_session_pipe_and_waits_for_backend(self):
+        with self.assertRaisesRegex(RuntimeError, 'simulated WeChat launch error'):
+            with launcher.start_backend(self.python, self.env, self.credentials):
+                raise RuntimeError('simulated WeChat launch error')
+        self.process.wait.assert_called_once()
+        self.run.assert_not_called()
+        self.assertFalse(self.state_file.exists())
+
+    def test_startup_failure_closes_the_session_pipe_before_returning(self):
+        self.process.poll.return_value = 1
+        with self.assertRaises(launcher.LaunchError):
+            with launcher.start_backend(self.python, self.env, self.credentials):
+                self.fail('The launcher must wait for a healthy backend.')
+        self.assertTrue(self.pipe.closed)
+        self.assertFalse(self.state_file.exists())
+
+
+class BackendRunnerTests(unittest.TestCase):
+    def test_passed_credentials_select_each_provider_independently(self):
+        for deepseek in ('', 'synthetic-deepseek'):
+            for amap in ('', 'synthetic-amap'):
+                with self.subTest(deepseek=bool(deepseek), amap=bool(amap)):
+                    pipe = io.BytesIO(json.dumps([deepseek, amap]).encode('ascii') + b'\n')
+                    uvicorn = mock.Mock()
+                    with mock.patch.dict(os.environ, {'DEEPSEEK_API_KEY': 'ambient',
+                                                      'AMAP_WEB_SERVICE_KEY': 'ambient'}), \
+                            mock.patch.dict(sys.modules, {'uvicorn': uvicorn}), \
+                            mock.patch.object(sys, 'stdin', buffer=pipe), \
+                            mock.patch.object(backend_runner, 'Thread'), \
+                            mock.patch.object(backend_runner.logging, 'getLogger'):
+                        backend_runner.main()
+                        self.assertEqual(os.environ['DEEPSEEK_API_KEY'], deepseek)
+                        self.assertEqual(os.environ['AMAP_WEB_SERVICE_KEY'], amap)
+                        self.assertEqual(os.environ['B_PLANNER_BACKEND'], 'deepseek' if deepseek else 'deterministic')
+                        self.assertEqual(os.environ['B_PLANNER_ALLOW_ONLINE'], '1' if amap else '0')
+                    uvicorn.Server.return_value.run.assert_called_once()
 
 
 if __name__ == '__main__':

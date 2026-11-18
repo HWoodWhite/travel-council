@@ -261,7 +261,14 @@ def _run_cli(cli: Path, project: Path, command: tuple[str, ...], log_file: Path)
         output = _redact(result.stdout.decode("utf-8", errors="replace"))
         log.write(output + f"\n[exit code] {result.returncode}\n")
     # Some classic CLI handlers catch errors and still exit(0). Inspect markers.
-    error_marker = re.search(r"(?im)^\s*(?:\[error\]|✖|×|error:)", output)
+    lines = [line.strip() for line in output.splitlines()]
+    success_label = "cleancache" if command == ("cache", "--clean", "compile") else command[0]
+    if result.returncode == 0 and f"√ {success_label}" in lines:
+        # A live IDE can print this status before completing the requested command.
+        lines = [line for line in lines if not re.fullmatch(
+            r"× IDE may already started at port [0-9]+, trying to connect", line
+        )]
+    error_marker = any(re.match(r"(?i)(?:\[error\]|✖|×|error:)", line) for line in lines)
     error_json = re.search(r'"(?:success|ok)"\s*:\s*false', output)
     if result.returncode or error_marker or error_json:
         if command == ("close",) and any(word in output.casefold() for word in (

@@ -36,7 +36,7 @@
 | | 留空 / 其它 | `provider=None`，真实规划返回 503 `planner_unavailable` |
 | `B_PLANNER_BACKEND` | `deterministic` | 离线可复现，建议 A+B+C 联调先用这个 |
 | | `deepseek` | 真实模型，需 `DEEPSEEK_API_KEY` |
-| `DEEPSEEK_API_KEY` / `DEEPSEEK_BASE_URL` / `DEEPSEEK_MODEL` / `B_LLM_TIMEOUT_SECONDS` | — | Key 只写 `backend/.env`（已 gitignore），不进代码/文档/样例/提交 |
+| `DEEPSEEK_API_KEY` / `DEEPSEEK_BASE_URL` / `DEEPSEEK_MODEL` / `B_LLM_TIMEOUT_SECONDS` | — | 使用 Windows CMD 联调时，[启动后隐藏输入 Key](WINDOWS_TEST_START.md)。手动启动后端时可以通过本机环境配置。 |
 
 `build_provider(backend=None, bind_run=True)`：`bind_run=True` 走 A 的 `prepare_for_run`（需 `run_id` 与 C 的任务快照），`False` 走 `prepare()`（独立预览与 smoke）。`resolve_provider(mode=None)` 是纯函数，可直接测试三态，不需要 reload `main.py`。
 
