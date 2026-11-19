@@ -100,7 +100,7 @@
             <button :class="{ selected: draftDecision === 'needs_changes' }" :disabled="formLocked" @click="chooseDecision('needs_changes')">需要修改</button>
           </view>
           <text class="field-label">{{ draftDecision === 'needs_changes' ? '具体修改意见（必填）' : '补充说明（选填）' }}</text>
-          <textarea class="feedback-input" :value="draftContent" :maxlength="2000" :disabled="formLocked" placeholder="说明你希望如何调整；不要代替其他成员提交意见" auto-height @input="updateContent($event)" />
+          <textarea class="feedback-input" :value="draftContent" :maxlength="2000" :disabled="formLocked" placeholder="说明你希望如何调整；不要代替其他成员提交意见" auto-height @focus="focusFeedback" @blur="blurFeedback" @input="updateContent($event)" />
           <text class="input-count">{{ draftContent.length }} / 2000</text>
           <text class="field-label">关联安排（选填）</text>
           <picker :range="nodeChoices" range-key="label" :value="selectedNodeIndex" :disabled="formLocked" @change="selectNode($event)"><view class="node-picker">{{ nodeChoices[selectedNodeIndex].label }}<text>⌄</text></view></picker>
@@ -208,6 +208,7 @@ const confirmationWarningPreview = ref<ConfirmationPreview | null>(null)
 let warningReviewAnswer: ((accepted: boolean) => void) | null = null
 const draftDecision = ref<FeedbackDecision | ''>('')
 const draftContent = ref('')
+const feedbackFocused = ref(false)
 const draftNodeId = ref('')
 const draftDirty = ref(false)
 const draftSavedAt = ref('')
@@ -258,12 +259,15 @@ const canOfferManualEdit = computed(() => canEditConfirmedPlan(trip.value, curre
 const feedbackContextAllowed = computed(() => canViewFeedback.value && tripOpen.value
   && ['reviewing', 'manual_resolution', 'awaiting_decision'].includes(trip.value?.status || '')
   && trip.value?.current_version === activePlan.value?.version)
-const feedbackAllowed = computed(() => feedbackContextAllowed.value && feedbackLoaded.value
-  && !error.value && !refreshing.value && !feedbackRefreshing.value && !feedbackBusy.value
-  && !revisionActive.value && !pendingRevision.value && !revisionBusy.value && !revisionRefreshing.value && !confirmationBusy.value)
-const formLocked = computed(() => !feedbackAllowed.value || Boolean(pageAction.value))
+const feedbackEditable = computed(() => feedbackContextAllowed.value && feedbackLoaded.value
+  && !error.value && !feedbackBusy.value
+  && !revisionActive.value && !pendingRevision.value && !revisionBusy.value && !confirmationBusy.value)
+const feedbackAllowed = computed(() => feedbackEditable.value
+  && !refreshing.value && !feedbackRefreshing.value && !revisionRefreshing.value)
+// Background reads must not disable a focused textarea and interrupt its IME.
+const formLocked = computed(() => !feedbackEditable.value || Boolean(pageAction.value))
 const draftStale = computed(() => draftDirty.value && draftSavedAt.value !== (mine.value?.updated_at || ''))
-const canSubmitFeedback = computed(() => !formLocked.value && !draftStale.value && Boolean(draftDecision.value)
+const canSubmitFeedback = computed(() => !formLocked.value && feedbackAllowed.value && !draftStale.value && Boolean(draftDecision.value)
   && draftContent.value.trim().length <= 2000
   && (draftDecision.value !== 'needs_changes' || Boolean(draftContent.value.trim()))
   && (!draftNodeId.value || nodeChoices.value.some((item) => item.id === draftNodeId.value)))
@@ -308,6 +312,7 @@ const feedbackReadOnlyMessage = computed(() => !tripOpen.value ? '本次旅行�
       : '当前阶段暂不接收新的反馈，请刷新行程后查看。')
 
 function clearDraft() {
+  feedbackFocused.value = false
   draftDecision.value = ''; draftContent.value = ''; draftNodeId.value = ''; draftDirty.value = false; draftSavedAt.value = ''
 }
 function restoreFeedback() {
@@ -320,11 +325,12 @@ function restoreFeedback() {
 watch(() => JSON.stringify([tripId.value, currentUserId.value, activePlan.value?.id, activePlan.value?.version]), () => {
   clearDraft(); actionMessage.value = ''
 }, { flush: 'sync' })
-watch(mine, () => { if (!draftDirty.value) restoreFeedback() }, { flush: 'sync' })
+watch(mine, () => { if (!draftDirty.value && !feedbackFocused.value) restoreFeedback() }, { flush: 'sync' })
 watch([tripId, currentUserId], () => { pauseRevision(); revisionSessionActive = false }, { flush: 'sync' })
 
 function touchDraft() {
-  if (!draftDirty.value) draftSavedAt.value = mine.value?.updated_at || ''
+  // While focused, mine may have advanced without replacing the displayed text.
+  if (!draftDirty.value && !feedbackFocused.value) draftSavedAt.value = mine.value?.updated_at || ''
   draftDirty.value = true
   actionMessage.value = ''
 }
@@ -336,6 +342,14 @@ function eventValue(event: unknown): unknown {
 function updateContent(event: unknown) {
   const value = eventValue(event)
   if (!formLocked.value && typeof value === 'string') { touchDraft(); draftContent.value = value }
+}
+function focusFeedback() { feedbackFocused.value = true }
+function blurFeedback(event: unknown) {
+  // WeChat's blur event carries the final text, including a just-committed IME value.
+  const value = eventValue(event)
+  if (typeof value === 'string' && value !== draftContent.value) updateContent(event)
+  feedbackFocused.value = false
+  if (!draftDirty.value) restoreFeedback()
 }
 function selectNode(event: unknown) {
   const value = Number(eventValue(event))
@@ -668,6 +682,7 @@ watch(() => revisionRun.value?.status, (status, previous) => {
 function stopRefreshing() {
   answerWarningReview(false)
   visible = false
+  feedbackFocused.value = false
   lifecycle += 1
   pauseFeedback(); pauseRevision(); pauseConfirmation(); revisionSessionActive = false
   if (refreshTimer) clearInterval(refreshTimer)
@@ -683,7 +698,9 @@ onShow(() => {
   stopRefreshing()
   visible = true
   void refreshPlan(true)
-  refreshTimer = setInterval(() => { void refreshPlan() }, 5000)
+  refreshTimer = setInterval(() => {
+    if (!feedbackFocused.value && !pageAction.value) void refreshPlan()
+  }, 5000)
 })
 onHide(stopRefreshing)
 onUnload(stopRefreshing)
