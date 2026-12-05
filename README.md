@@ -10,6 +10,39 @@ A模块文档：[交付范围与技术契约](docs/A_DELIVERY.md)、[B/D接入�
 
 > 已有登录、旅行和需求收集页面。业务后端提供反馈、版本、协商、确认、编辑及持久化；A模块提供官方景区目录、地图适配和供数服务，已完成受控真实查询验证。真实规划器及正式页面仍需集成。业务接口见 [C模块交接](docs/C_BACKEND_HANDOFF.md)。
 
+## 界面预览
+
+<table>
+  <tr>
+    <td align="center">
+      <img src="docs/test-evidence/wechat-two-fixes-20261117/04-about-fixed.png" width="240" alt="关于智游plan" /><br />
+      <sub><b>产品概览</b></sub>
+    </td>
+    <td align="center">
+      <img src="docs/test-evidence/wechat-two-fixes-20261117/03-final-create-form.png" width="240" alt="创建旅行" /><br />
+      <sub><b>创建旅行（多城市与时间）</b></sub>
+    </td>
+    <td align="center">
+      <img src="docs/test-evidence/usage-fixes-20261117/preferences-edit.png" width="240" alt="我的旅行需求" /><br />
+      <sub><b>个人预算与偏好填报</b></sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center">
+      <img src="docs/test-evidence/wechat-full-20261117/28-v1-ready.png" width="240" alt="旅行小队" /><br />
+      <sub><b>多人小队房间与状态同步</b></sub>
+    </td>
+    <td align="center">
+      <img src="docs/test-evidence/wechat-full-20261117/33-v3-unanimous-confirmed.png" width="240" alt="完整行程展示" /><br />
+      <sub><b>多版本完整行程与时间轴</b></sub>
+    </td>
+    <td align="center">
+      <img src="docs/test-evidence/wechat-full-20261117/35-manual-saved.png" width="240" alt="编辑行程" /><br />
+      <sub><b>行程人工编辑</b></sub>
+    </td>
+  </tr>
+</table>
+
 ## 1. 当前实现状态
 
 | 模块 | 状态 | 当前实现 |
